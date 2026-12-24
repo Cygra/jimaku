@@ -75,12 +75,13 @@ const url = (j) => "/api/jobs/" + j.id,
   file = (j, f) => url(j) + "/files/" + f;
 const active = (j) => ["queued", "running", "stopping"].includes(j.status);
 const publishing = (j) =>
-  ["checking", "uploading", "merging", "submitting"].includes(j.bilibili?.state);
+  ["checking", "uploading_cover", "uploading", "merging", "submitting"].includes(j.bilibili?.state);
 const publicationLabel = (b) =>
   ({
     draft: "本地草稿",
     armed: "等待导出后投稿",
     checking: "等待上传或检查中",
+    uploading_cover: "上传封面中",
     uploading: "上传中 " + b.percent + "%",
     merging: "合片中",
     submitting: "提交中",
@@ -106,11 +107,12 @@ function toast(text) {
 }
 async function api(path, method = "GET", data) {
   let r;
+  const image = data instanceof File;
   try {
     r = await fetch(path, {
       method,
-      headers: { "X-Jimaku": "1", "Content-Type": "application/json" },
-      body: data ? JSON.stringify(data) : undefined,
+      headers: { "X-Jimaku": "1", "Content-Type": image ? data.type : "application/json" },
+      body: image ? data : JSON.stringify(data),
     });
   } catch {
     throw Error("无法连接本地服务，请检查 ./start.sh 是否在运行。");
@@ -352,9 +354,71 @@ function publicationPanel(j) {
     button = '<button data-op="disarm">取消自动投稿</button>';
   } else if (!publishing(j) && b?.state !== "unknown" && j.status !== "stopping") {
     button = '<button data-op="bilibili">B 站投稿</button>';
-    if (!note) note = "可先在本机保存草稿。仅在你选择投稿后上传成片。";
+    if (!note) note = "可先在本机保存草稿。仅在你选择投稿后上传封面和成片。";
   }
   return `<div><strong>哔哩哔哩 · ${text}</strong><div class="sub" id="bili-review">${html(note)}</div></div>${button}`;
+}
+
+function coverPicker(form, endpoint, initial, change) {
+  const picker = $("#cover-file", form),
+    choose = $("#cover-choose", form),
+    reset = $("#cover-reset", form),
+    preview = $("#cover-preview", form),
+    status = $("#cover-status", form);
+  let version = 0,
+    selected = null;
+  async function load(key, file) {
+    // A slow YouTube request must never replace a later choice.
+    const current = ++version;
+    change(key, false);
+    choose.disabled = !!file;
+    reset.hidden = true;
+    preview.replaceChildren();
+    status.classList.remove("danger");
+    status.textContent = key === "youtube" ? "正在获取 YouTube 高清封面…" : "正在检查图片…";
+    try {
+      if (file) {
+        if (file.size > 5000000) throw Error("封面不能超过 5 MB。");
+        key = (await api(endpoint + "/cover/custom", "POST", file)).cover;
+      } else if (key === "youtube") {
+        await api(endpoint + "/cover/youtube", "POST");
+      }
+      if (current !== version || !form.isConnected) return;
+      const image = new Image();
+      image.alt = "投稿封面预览";
+      image.src = endpoint + "/cover/" + key;
+      await image.decode().catch(() => {
+        throw Error("无法预览封面，请重新选择。");
+      });
+      if (current !== version || !form.isConnected) return;
+      preview.replaceChildren(image);
+      const source = key === "youtube" ? "YouTube 原图" : "自定义图片";
+      status.textContent = `${source} · ${image.naturalWidth} × ${image.naturalHeight}`;
+      reset.textContent = "恢复 YouTube 封面";
+      reset.hidden = key === "youtube";
+      reset.onclick = () => load("youtube");
+      selected = key;
+      change(key, true);
+    } catch (e) {
+      if (current !== version || !form.isConnected) return;
+      status.textContent = e.message;
+      status.classList.add("danger");
+      const restore = !key && selected ? selected : "youtube";
+      reset.textContent =
+        restore !== "youtube" ? "恢复上次选择" : key === "youtube" ? "重新获取" : "使用 YouTube 封面";
+      reset.onclick = () => load(restore);
+      reset.hidden = false;
+    } finally {
+      if (current === version) choose.disabled = false;
+    }
+  }
+  choose.onclick = () => picker.click();
+  picker.onchange = () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (file) load(null, file);
+  };
+  load(initial || "youtube");
 }
 
 async function publicationEditor(j) {
@@ -375,6 +439,18 @@ async function publicationEditor(j) {
       ${error ? `<div class="error">${html(error)}</div>` : ""}
       ${(media?.soft ?? (j.position === "soft")) ? '<p class="error">成片使用软字幕，平台转码后字幕可能丢失。建议先重新导出硬字幕。</p>' : ""}
       <label>稿件标题<span class="input"><input name="title" maxlength="79" placeholder="${j.title.length > 79 ? "原视频标题过长，请缩短至 79 字以内" : "最多 79 字"}" value="${html(draft.title || (j.title.length <= 79 ? j.title : ""))}"></span></label>
+      <div class="cover-picker">
+        <div id="cover-preview"></div>
+        <div>
+          <div>视频封面 <span id="cover-status" role="status"></span></div>
+          <div class="cover-actions">
+            <input id="cover-file" type="file" accept="image/jpeg,image/png" hidden>
+            <button id="cover-choose" type="button">上传图片</button>
+            <button id="cover-reset" type="button" class="plain" hidden>恢复 YouTube 封面</button>
+          </div>
+          <div class="sub">JPEG 或 PNG，至少 960 × 600，最大 5 MB</div>
+        </div>
+      </div>
       <div class="edit-style">
         <label>创作类型<select name="copyright"><option value="2">转载</option><option value="1">原创</option></select></label>
         <label>二级分区${configured
@@ -386,7 +462,7 @@ async function publicationEditor(j) {
       <label id="no-reprint" hidden><input type="checkbox" name="no_reprint" ${draft.no_reprint ? "checked" : ""}> 禁止他人转载</label>
       <label>视频标签<span class="input"><input name="tag" maxlength="199" placeholder="多个标签用逗号分隔" value="${html(draft.tag || "")}"></span></label>
       <label>简介（选填）<textarea name="desc" rows="3" maxlength="249" placeholder="最多 249 字">${html(draft.desc || "")}</textarea></label>
-      <p class="sub">${configured ? "请确认有权发布此内容。投稿会将成片和稿件信息发送至 B 站审核。" : "草稿仅保存在本机。配置 B 站授权后可获取最新分区并投稿。"}</p>
+      <p class="sub">${configured ? "请确认有权发布此内容。投稿会将封面、成片和稿件信息发送至 B 站审核。" : "草稿和封面仅保存在本机。配置 B 站授权后可获取最新分区并投稿。"}</p>
       <div class="controls">
         <button id="back" type="button">返回</button>
         <button type="submit" class="${ready ? "" : "primary"}">保存本地草稿</button>
@@ -409,10 +485,22 @@ async function publicationEditor(j) {
     else modal.close();
   };
   $("#back").onclick = back;
-  let saving = false;
+  let saving = false,
+    cover,
+    coverReady;
+  function updateButtons() {
+    $('button[type="submit"]', form).disabled = saving || !cover;
+    send.disabled = saving || !ready || fields.tid.disabled || !coverReady;
+  }
+  coverPicker(form, endpoint, draft.cover, (key, loaded) => {
+    cover = key;
+    coverReady = loaded;
+    updateButtons();
+  });
   async function submit(publish) {
-    if (saving || !form.reportValidity()) return;
+    if (saving || !cover || (publish && send.disabled) || !form.reportValidity()) return;
     const data = {
+      cover,
       title: fields.title.value.trim(),
       copyright: Number(fields.copyright.value),
       no_reprint: fields.copyright.value === "1" && fields.no_reprint.checked,
@@ -423,6 +511,7 @@ async function publicationEditor(j) {
     if (publish && (!data.title || !data.tid || !data.tag.trim()))
       return toast("请填写标题、标签并选择二级分区。");
     saving = true;
+    updateButtons();
     const op = publish ? `/publish?mode=${auto ? "after_export" : "now"}&queued=${j.queued}` : "/draft";
     try {
       await api(endpoint + op, "POST", data);
@@ -435,6 +524,7 @@ async function publicationEditor(j) {
       toast(e.message);
     } finally {
       saving = false;
+      updateButtons();
     }
   }
   form.onsubmit = (e) => {
@@ -450,7 +540,7 @@ async function publicationEditor(j) {
     for (const { tid, label } of categories) fields.tid.add(new Option(label, tid));
     fields.tid.value = draft.tid || "";
     fields.tid.disabled = false;
-    send.disabled = !ready;
+    updateButtons();
   } catch (e) {
     if (form.isConnected) {
       fields.tid.replaceChildren(new Option("分区获取失败", draft.tid || ""));

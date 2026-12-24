@@ -5,12 +5,13 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
+from . import covers
 from .bilibili import BiliError, Client, Credentials, Draft, Rejected, plan
 
 router = APIRouter()
-BUSY = {"checking", "uploading", "merging", "submitting"}
+BUSY = {"checking", "uploading_cover", "uploading", "merging", "submitting"}
 UNCERTAIN = "提交结果未知，请先在 B 站创作中心核对稿件，避免重复投稿。"
 
 
@@ -68,10 +69,14 @@ class Publisher:
     async def publish(self, job):
         try:
             async with self.slot, self.client() as client:
-                payload = Draft(**job["bilibili"]["draft"]).payload(job)
+                folder = self.queue.root / job["id"]
+                draft = Draft(**job["bilibili"]["draft"])
+                payload = draft.payload(job)
+                cover = await covers.resolve(folder, job["url"], draft.cover)
                 resource = await client.publish(
-                    self.queue.root / job["id"] / "final.mp4",
+                    folder / "final.mp4",
                     payload,
+                    cover,
                     lambda **kw: self.update(job, **kw),
                 )
                 self.update(job, state="submitted", resource_id=resource)
@@ -82,7 +87,9 @@ class Publisher:
                 self.update(job, **interrupted(job))
             else:
                 error = (
-                    str(exc) if isinstance(exc, BiliError) else "投稿失败，请检查本机配置和文件。"
+                    str(exc)
+                    if isinstance(exc, (BiliError, covers.CoverError))
+                    else "投稿失败，请检查本机配置和文件。"
                 )
                 self.update(job, state="failed", error=error)
             if isinstance(exc, asyncio.CancelledError):
@@ -118,11 +125,57 @@ def editable(job):
         raise HTTPException(409, "该任务已安排投稿或已提交，请刷新查看状态。")
 
 
+@router.post("/api/jobs/{jid}/bilibili/cover/youtube")
+async def youtube_cover(request: Request, jid: str):
+    q = request.app.state.queue
+    job = q.get(jid)
+    editable(job)
+    try:
+        await covers.resolve(q.root / jid, job["url"], "youtube")
+    except covers.CoverError as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"cover": "youtube"}
+
+
+@router.post("/api/jobs/{jid}/bilibili/cover/custom")
+async def custom_cover(request: Request, jid: str):
+    q = request.app.state.queue
+    job = q.get(jid)
+    editable(job)
+    try:
+        cover = await covers.read_image(request.stream())
+    except covers.CoverError as exc:
+        raise HTTPException(422, str(exc)) from None
+    editable(q.get(jid))
+    saved = job.get("bilibili", {}).get("draft", {}).get("cover")
+    try:
+        return {"cover": covers.stage_custom(q.root / jid, cover, saved)}
+    except covers.CoverError as exc:
+        raise HTTPException(500, str(exc)) from None
+
+
+@router.get("/api/jobs/{jid}/bilibili/cover/{key}")
+async def preview_cover(request: Request, jid: str, key: covers.CoverKey):
+    q = request.app.state.queue
+    q.get(jid)
+    try:
+        cover = await asyncio.to_thread(covers.stored, q.root / jid, key)
+    except covers.CoverError as exc:
+        raise HTTPException(404, str(exc)) from None
+    return Response(content=cover.data, media_type=cover.mime)
+
+
+def check_cover(folder, draft):
+    if draft.cover != "youtube" and not (folder / f"cover-{draft.cover}").is_file():
+        raise HTTPException(422, "找不到自定义封面，请重新上传图片。")
+
+
 @router.post("/api/jobs/{jid}/bilibili/draft")
 async def save_draft(request: Request, jid: str, draft: Draft):
     q = request.app.state.queue
     job = q.get(jid)
     editable(job)
+    check_cover(q.root / jid, draft)
     q.persist(job, bilibili={"state": "draft", "draft": draft.model_dump()})
     return job["bilibili"]
 
@@ -138,6 +191,7 @@ async def publish(
     allowed = {"done"} if mode == "now" else {"queued", "running"}
     if job["queued"] != queued or job["status"] not in allowed:
         raise HTTPException(409, "导出任务已变化，请重新确认成片。")
+    check_cover(q.root / jid, draft)
     try:
         draft.payload(job)
     except BiliError as exc:

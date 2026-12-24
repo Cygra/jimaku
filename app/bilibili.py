@@ -16,6 +16,7 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import ROOT
+from .covers import Cover, CoverKey
 from .pipeline import CommandError, probe
 
 ARCHIVE = "https://member.bilibili.com/arcopen/fn/archive/"
@@ -78,6 +79,7 @@ class Draft(BaseModel):
     tid: int | None = Field(default=None, gt=0)
     copyright: int = Field(default=2, ge=1, le=2)
     no_reprint: bool = False
+    cover: CoverKey = "youtube"
 
     @field_validator("tag", mode="before")
     @classmethod
@@ -156,6 +158,7 @@ async def stream_video(video, size, update):
 ERRORS = {
     4002: "签名无效，请核对应用密钥",
     4003: "请求过期，请核对系统时间",
+    4008: "请求内容校验失败",
     127001: "访问令牌无效，请重新授权",
     127007: "应用未获得 ARC_BASE 权限",
     127011: "账号未授权 ARC_BASE",
@@ -163,6 +166,7 @@ ERRORS = {
     123009: "分区不存在，请重新选择",
     123012: "标签不符合要求",
     123015: "短时间内已提交过同名视频，请先核对已有稿件",
+    129004: "封面地址无效",
 }
 
 
@@ -266,10 +270,27 @@ class Client:
             await self.archive("POST", "video/complete", **params)
         return token
 
-    async def publish(self, path, payload, update):
+    async def upload_cover(self, cover: Cover):
+        # Bilibili excludes files from the signed body. Let HTTPX set the multipart boundary.
+        headers = self.credentials.headers(b"")
+        del headers["Content-Type"]
+        try:
+            data = await self.request(
+                "POST",
+                ARCHIVE + "cover/upload",
+                headers=headers,
+                files={"file": ("cover." + cover.format, cover.data, cover.mime)},
+            )
+            return required_string(data, "url")
+        except BiliError as exc:
+            raise BiliError(f"封面上传失败。{exc}") from None
+
+    async def publish(self, path, payload, cover, update):
         media = await plan(path)
         if payload["tid"] not in {item["tid"] for item in await self.categories()}:
             raise BiliError("所选分区已不可用，请重新选择二级分区。")
+        update(state="uploading_cover")
+        payload["cover"] = await self.upload_cover(cover)
         update(state="uploading", percent=0)
         token = await self.upload(path, media, update)
         # This POST may create a public submission. Never retry on an ambiguous result.
