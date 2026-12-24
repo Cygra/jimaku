@@ -91,6 +91,11 @@ def units(text):
     )
 
 
+_TOKEN = re.compile(
+    r"[A-Za-zＡ-Ｚａ-ｚ\d]+(?:[,.，．]\d+)*(?:(?<=\d)(?:日元|日圆|円))?|[ァ-ヺー・]+"
+)
+
+
 def split_text(text, n):
     """Prefer a punctuation or whitespace boundary close to the target."""
     parts = []
@@ -101,9 +106,14 @@ def split_text(text, n):
             text = ""
             continue
 
-        def cost(i, target=target, text=text):
+        # A comma inside a price must not be treated as a sentence boundary.
+        # Prefer keeping names intact too, while still allowing long tokens to wrap.
+        inside = {i for m in _TOKEN.finditer(text) for i in range(m.start() + 1, m.end())}
+
+        def cost(i, target=target, text=text, inside=inside):
             return (
                 abs(target - i)
+                + 20 * (i in inside)
                 - 3 * (text[i - 1] in "、。，！？,.?! ")
                 + 4 * (text[i] in "、。，！？,.?!」）")
                 + 2 * (text[i - 1] in "「（")

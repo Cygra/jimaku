@@ -7,6 +7,7 @@
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/writing.js"></script>
+    <script defer src="/proofread.js"></script>
     <script defer src="/ui.js"></script>
   </head>
   <body>
@@ -53,10 +54,16 @@
               </select></label
             >
             <label
-              >转写模型<select name="model" id="model">
-                <option value="base">Base · 快速</option>
-                <option value="small" selected>Small · 均衡</option>
-                <option value="turbo">Turbo · 精细</option>
+              >转写模型<select name="model" id="model" aria-describedby="privacy">
+                <optgroup label="火山引擎 · 豆包 2.0">
+                  <option value="doubao-tos" selected>豆包 · 文件 TOS</option>
+                  <option value="doubao">豆包 · 流式</option>
+                </optgroup>
+                <optgroup label="本机 · 免费转写">
+                  <option value="base">Whisper Base</option>
+                  <option value="small">Whisper Small</option>
+                  <option value="turbo">Whisper Turbo</option>
+                </optgroup>
               </select></label
             >
             <label
@@ -85,7 +92,7 @@
           <p class="profile" id="profile-info"></p>
           <p class="hint">
             <span data-icon="shield"></span
-            ><span id="privacy">生成字幕时仅将日语文本发给 DeepSeek。成片默认留在本机。</span>
+            ><span id="privacy" aria-live="polite">豆包文件版将音轨暂存至火山 TOS，转写后删除。日语文本交给 DeepSeek 翻译。</span>
           </p>
         </form>
         <figure>

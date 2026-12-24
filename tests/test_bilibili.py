@@ -5,7 +5,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from PIL import Image
@@ -174,6 +174,30 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.api.post("/api/bilibili/categories")).status_code, 409)
         self.assertFalse(self.requests)
         self.assertFalse(self.thumbnails)
+
+    async def test_manual_materials_use_local_cover_and_movie_only(self):
+        self.queue.publisher.credentials = None
+        data = picture("PNG")
+        key = covers.stage_custom(self.folder, covers.validate(data), None)
+        path = self.endpoint + "/cover/" + key
+        self.assertNotIn("content-disposition", (await self.api.get(path)).headers)
+        result = await self.api.get(path + "?download=true")
+        self.assertEqual(result.content, data)
+        self.assertEqual(result.headers["Content-Type"], "image/png")
+        self.assertTrue(result.headers["Content-Disposition"].endswith('.png"'))
+        with (
+            patch("app.publication.sys.platform", "darwin"),
+            patch("app.publication.asyncio.create_subprocess_exec") as reveal,
+        ):
+            reveal.return_value.wait = AsyncMock(return_value=0)
+            endpoint = self.endpoint + "/reveal"
+            self.assertEqual((await self.api.post(endpoint)).status_code, 200)
+            self.queue.persist(self.job, status="running")
+            self.assertEqual((await self.api.post(endpoint)).status_code, 409)
+            reveal.assert_awaited_once_with("/usr/bin/open", "-R", str(self.path))
+        self.assertFalse(self.requests)
+        self.assertFalse(self.thumbnails)
+        self.assertNotIn("bilibili", self.job)
 
     async def test_original_preview_fallback_and_cache(self):
         self.responses[YOUTUBE] = lambda req: httpx.Response(200, content=picture(size=(120, 90)))

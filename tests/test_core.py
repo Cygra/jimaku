@@ -14,13 +14,22 @@ import httpx
 from app import main
 from app.config import JobSpec, youtube_url
 from app.pipeline import CommandError, encode, pipeline, probe, run
-from app.subtitles import Cue, layout, parse_srt, srt, stamp, vtt
+from app.subtitles import Cue, layout, parse_srt, split_text, srt, stamp, vtt
 from app.translate import batch, checked, save, translate
 
 URL = "https://youtu.be/abcdefghijk"
 
 
 class SubtitleTests(unittest.TestCase):
+    def test_keep_prices_and_names_on_one_page(self):
+        for token in ["12,060", "4400日元", "４，０００円", "REBOO", "タイタニック"]:
+            text = "这段字幕刚好中间有个" + token + "需要保持完整才能看懂"
+            pages = split_text(text, 2)
+            self.assertEqual("".join(pages), text)
+            self.assertTrue(any(token in p for p in pages), pages)
+        # Fall back to the usual width constraint for unbroken tokens.
+        self.assertEqual(split_text("x" * 120, 3), ["x" * 40] * 3)
+
     def test_url_whitelist(self):
         expected = "https://www.youtube.com/watch?v=abcdefghijk"
         for link in (URL, expected + "&list=foo&t=10", "m.youtube.com/shorts/abcdefghijk?si=foo"):

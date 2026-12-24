@@ -13,6 +13,8 @@ class Progress:
         self.intervals = {}
 
     def publish(self, name, value, **changes):
+        if name == "encode":
+            changes.setdefault("encode_eta", None)
         # Keep the legacy single-step fields for older clients.
         if self.active:
             name = next(reversed(self.active))
@@ -22,14 +24,28 @@ class Progress:
     @contextmanager
     def stage(self, name):
         start = time.monotonic()
+        attempt = start
         self.active[name] = 0
         self.publish(name, 0)
 
         def progress(fraction):
+            nonlocal attempt
             value = min(int(fraction * 100), 99)
-            if value > self.active[name] or fraction == 0:
+            changed = value > self.active[name] or fraction == 0
+            changes = {}
+            if name == "encode":
+                # Use FFmpeg's unrounded position and only this encoder's run time.
+                now = time.monotonic()
+                if fraction == 0:
+                    attempt = now
+                spent = now - attempt
+                if fraction > 0 and spent >= 2:
+                    changes["encode_eta"] = time.time() + spent * (1 - fraction) / fraction
+                    # Publish the first estimate even on long encodes still below 1%.
+                    changed = changed or not self.job.get("encode_eta")
+            if changed:
                 self.active[name] = value
-                self.publish(name, value)
+                self.publish(name, value, **changes)
 
         try:
             yield progress

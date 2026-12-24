@@ -26,9 +26,11 @@ const labels = {
   top: "画面顶部",
   bottom: "画面底部",
   soft: "软字幕",
-  small: "Small",
-  base: "Base",
-  turbo: "Turbo",
+  doubao: "豆包流式 2.0",
+  "doubao-tos": "豆包文件 2.0",
+  small: "Whisper Small",
+  base: "Whisper Base",
+  turbo: "Whisper Turbo",
   queued: "排队中",
   running: "处理中",
   done: "已完成",
@@ -70,7 +72,19 @@ const clock = (t) =>
   [...(t >= 3600 ? [Math.floor(t / 3600)] : []), Math.floor(t / 60) % 60, Math.floor(t) % 60]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
-const time = (t) => (t < 60 ? (t < 0.1 ? "<0.1" : t.toFixed(1)) + " 秒" : clock(t));
+function elapsed(t) {
+  if (t < 0.1) return "不足 0.1 秒";
+  const seconds = Math.round(t * 10) / 10;
+  if (seconds < 60) return seconds + " 秒";
+  const total = Math.round(t);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  return [
+    hours && hours + " 小时",
+    minutes && minutes + " 分",
+    total % 60 && (total % 60) + " 秒",
+  ].filter(Boolean).join(" ");
+}
 const url = (j) => "/api/jobs/" + j.id,
   file = (j, f) => url(j) + "/files/" + f;
 const active = (j) => ["queued", "running", "stopping"].includes(j.status);
@@ -129,6 +143,21 @@ async function api(path, method = "GET", data) {
   }
   return r.json();
 }
+function modelInfo(model, seconds) {
+  const tos = model === "doubao-tos";
+  if (!tos && model !== "doubao") return "Whisper 在本机转写。";
+  if (health && !health.doubao_key)
+    return "请在 .env 配置 DOUBAO_API_KEY 或改用 Whisper。豆包会上传音轨并按时长计费。";
+  if (tos && health && !health.tos)
+    return "文件版需要私有 TOS 桶。点右上角查看配置，或选豆包流式版。";
+  const price = tos ? 0.8 : 1;
+  const fee = seconds
+    ? "本片按量价约 ¥" + (seconds * price / 3600).toFixed(3)
+    : "按量价约 ¥" + (price / 60).toFixed(4) + "/分钟";
+  return tos
+    ? "音轨将暂存至火山 TOS，识别后删除。" + fee + "，TOS 另计。"
+    : "音轨发往火山引擎。" + fee + "。";
+}
 function matchSource() {
   const raw = $("#url").value.trim();
   let id;
@@ -144,7 +173,8 @@ function matchSource() {
     /* Incomplete input. The backend validates submitted URLs. */
   }
   const matches = jobs.filter((j) => j.reusable && id && j.url.endsWith("v=" + id));
-  const source = matches.find((j) => j.model === $("#model").value) || matches[0];
+  const cached = matches.find((j) => j.model === $("#model").value && j.has_transcript);
+  const source = cached || matches[0];
   const box = $("#reuse");
   box.disabled = !source;
   box.parentElement.hidden = !source;
@@ -156,9 +186,19 @@ function matchSource() {
       "复用 " +
       date(source.created) +
       " 的本地源片" +
-      (source.model === $("#model").value ? "及可用的原始字幕缓存" : "，用新模型转写") +
+      (cached ? "及原始字幕，跳过转写" : "，重新转写") +
       "。取消勾选可重新下载。";
   }
+  const asr = cached && box.checked
+    ? "复用本机字幕，不上传音频，无转写费用。"
+    : modelInfo($("#model").value, box.checked && source?.duration);
+  const translation = $("#language").value === "ja"
+    ? "不调用翻译。"
+    : health && !health.key
+      ? "未配置 DeepSeek 密钥，转写后将暂停。"
+      : "日语文本交给 DeepSeek 翻译。";
+  const hint = $("#privacy");
+  if (hint.textContent !== asr + translation) hint.textContent = asr + translation;
 }
 $("#url").oninput = matchSource;
 function profileHelp(position, encoding) {
@@ -182,12 +222,6 @@ function preview() {
     top: "字幕叠加在画面顶部，避开底部文字",
     soft: "播放器决定样式，可关闭。H.264 无需重编码",
   }[pos];
-  $("#privacy").textContent =
-    lang === "ja"
-      ? "仅在本机转写，不调用翻译服务。"
-      : health && !health.key
-        ? "未配置密钥。日语转写将保留，可在配置后重试。"
-        : "生成字幕时仅将日语文本发给 DeepSeek。成片默认留在本机。";
 }
 form.onchange = preview;
 form.onsubmit = async (e) => {
@@ -218,24 +252,37 @@ $("#tabs").onclick = (e) => {
   if (e.target.dataset.filter) choose(e.target.dataset.filter);
 };
 $("#search").oninput = () => draw();
+function stageProgress(j, k, percent) {
+  if (k === "transcribe" && j.model === "doubao-tos") {
+    if (percent >= 95) return "清理临时音频";
+    if (percent >= 50) return "云端识别中";
+    if (percent >= 30) return "等待云端结果";
+    if (percent >= 20) return "提交识别任务";
+    return "上传音轨至 TOS";
+  }
+  return percent + "%";
+}
+function encodeEstimate(j) {
+  const left = Math.ceil(j.encode_eta - Date.now() / 1000);
+  if (left > 0) return `预计还须 ${Math.floor(left / 60)} 分 ${left % 60} 秒`;
+  return j.active.encode >= 99 ? "正在收尾" : "估算中";
+}
 function stageStatus(j, k) {
   if (j.reused?.includes(k)) return "已复用";
-  if (j.active?.[k] !== undefined) return "进行中 · " + j.active[k] + "%";
-  const interval = j.intervals?.[k];
-  if (k in j.times) {
-    if (interval) return interval[0].toFixed(1) + "–" + interval[1].toFixed(1) + " 秒 · " + time(j.times[k]);
-    return (j.intervals ? "已复用 · " : "") + time(j.times[k]);
-  }
+  if (k === "encode" && j.status === "running" && j.active?.encode !== undefined)
+    return `${j.active.encode}% · <span class="encode-eta">${encodeEstimate(j)}</span>`;
+  if (j.active?.[k] !== undefined) return "进行中 · " + stageProgress(j, k, j.active[k]);
+  if (k in j.times) return j.intervals && !j.intervals[k] ? "已复用" : elapsed(j.times[k]);
   return k === j.stage ? j.percent + "%" : "—";
 }
 function badge(j) {
   if (j.status === "running" && Object.keys(j.active || {}).length > 1) {
     return Object.entries(j.active)
-      .map(([k, v]) => `<span class="badge running">${stages[k]} ${v}%</span>`)
+      .map(([k, v]) => `<span class="badge running">${stages[k]} ${stageProgress(j, k, v)}</span>`)
       .join(" ");
   }
   const label =
-    j.status === "running" && j.stage ? stages[j.stage] + " " + j.percent + "%" : labels[j.status];
+    j.status === "running" && j.stage ? stages[j.stage] + " " + stageProgress(j, j.stage, j.percent) : labels[j.status];
   return `<span class="badge ${j.status}">${label}</span>`;
 }
 function row(j) {
@@ -245,12 +292,13 @@ function row(j) {
       : active(j)
         ? `<button data-op="cancel" ${j.status === "stopping" ? "disabled" : ""}>取消</button>`
         : '<button data-op="retry">重试</button>';
-  let state =
+  const waiting = j.model === "doubao-tos" && j.stage === "transcribe";
+  const state =
     j.status === "running"
       ? Object.keys(j.active || {}).length > 1
         ? ""
-        : `<progress value="${j.percent}" max="100"></progress>`
-      : `<span class="meta">${j.status === "done" ? (j.queued - j.created > 1 ? "本次 " : "用时 ") + time(j.ended - j.started) : stages[j.stage] || "等待处理"}</span>`;
+        : `<progress ${waiting ? "" : `value="${j.percent}"`} max="100"></progress>`
+      : `<span class="meta">${j.status === "done" ? "耗时 " + elapsed(j.ended - j.started) : stages[j.stage] || (j.status === "queued" ? "等待处理" : "")}</span>`;
   return `<article class="task" data-id="${j.id}">
     <button class="identity plain" data-op="view">
       <span class="thumb">${j.poster ? `<img src="${url(j)}/poster" alt="">` : icon("film")}${j.duration ? `<sub>${clock(j.duration)}</sub>` : ""}</span>
@@ -285,6 +333,15 @@ function draw() {
     const job = jobs.find((j) => j.id === detail);
     if (!job) modal.close();
     else if (body.dataset.version !== JSON.stringify(job)) show(job);
+    else if (job.active?.encode !== undefined) {
+      // The normal one-second poll also ticks down between percentage changes.
+      $(".encode-eta", body).textContent = encodeEstimate(job);
+    }
+  }
+  const manual = $("#manual-post", body);
+  if (manual) {
+    const current = jobs.find((j) => j.id === manual.dataset.job);
+    if (current) updateExportLinks(manual, current);
   }
 }
 function openModal(heading, content) {
@@ -318,6 +375,8 @@ function show(j) {
     return;
   }
   const old = j.status !== "done" && j.files.includes("final.mp4");
+  const canSwitch = ["failed", "cancelled"].includes(j.status) &&
+    !j.editable && !j.has_transcript && !j.tos_pending && !publishing(j);
   const actions = active(j)
     ? '<button data-op="cancel">取消任务</button>'
     : `<button class="danger" data-op="delete">删除任务</button>${j.editable ? '<button data-op="edit">校对与重新导出</button>' : ""}${j.status !== "done" ? '<button class="primary" data-op="retry">重试</button>' : ""}`;
@@ -335,11 +394,25 @@ function show(j) {
           `<li><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${stageStatus(j, k)}</span></li>`,
       )
       .join("")}</ul>
-    <div class="sub">${html(j.note)} ${j.intervals ? "时间区间从本次启动算起，重叠步骤同时运行。" : "各步骤用时包含已复用的结果。"}${j.status === "done" ? "本次用时 " + time(j.ended - j.started) : ""}</div>
+    <div class="sub">${html(j.note)} ${j.status === "done" ? "本次耗时 " + elapsed(j.ended - j.started) : ""}</div>
+    ${canSwitch ? `<div class="model-switch"><label>下次转写<select id="next-model">${$("#model").innerHTML}</select></label>
+      <button data-op="model" disabled>保存选择</button></div><p id="next-info" class="sub"></p>` : ""}
     <div class="files">${j.files.map((f) => `<a class="btn ${f === "final.mp4" ? "primary" : ""}" href="${file(j, f)}">${icon("download")}${files[f]}</a>`).join("")}</div>
     ${j.status === "done" || active(j) || j.bilibili ? `<div id="bili-panel" data-export="${j.id}/${j.ended}">${publicationPanel(j)}</div>` : ""}
     <div class="controls" ${publishing(j) ? "hidden" : ""}>${actions}</div></div>`,
   );
+  if (canSwitch) {
+    const select = $("#next-model", body);
+    select.value = j.model;
+    select.onchange = () => {
+      const saved = select.value === j.model;
+      $('[data-op="model"]', body).disabled = saved;
+      $('[data-op="retry"]', body).disabled = !saved;
+      $("#next-info", body).textContent = modelInfo(select.value, j.duration) +
+        (saved ? "" : "保存后点「重试」才会开始。");
+    };
+    select.onchange();
+  }
 }
 function publicationPanel(j) {
   const b = j.bilibili;
@@ -354,7 +427,7 @@ function publicationPanel(j) {
     button = '<button data-op="disarm">取消自动投稿</button>';
   } else if (!publishing(j) && b?.state !== "unknown" && j.status !== "stopping") {
     button = '<button data-op="bilibili">B 站投稿</button>';
-    if (!note) note = "可先在本机保存草稿。仅在你选择投稿后上传封面和成片。";
+    if (!note) note = "可保存本地草稿、取用手动投稿素材，或使用已授权的 API 投稿。";
   }
   return `<div><strong>哔哩哔哩 · ${text}</strong><div class="sub" id="bili-review">${html(note)}</div></div>${button}`;
 }
@@ -430,15 +503,34 @@ async function publicationEditor(j) {
   const auto = ["queued", "running"].includes(j.status);
   const ready = configured && (auto || (j.status === "done" && media));
   const summary = media
-    ? `MP4 · ${media.width} × ${media.height} · ${clock(media.duration)} · ${(media.size / 1024 ** 2).toFixed(1)} MiB · ${media.utype === "1" ? "整文件上传" : "分 " + media.parts + " 片上传"}`
-    : auto ? "自动投稿仅对本次导出生效。导出失败、取消或重启服务后需重新安排。" : error ? "" : "请先完成导出。";
+    ? `MP4 · ${media.width} × ${media.height} · ${clock(media.duration)} · ${(media.size / 1024 ** 2).toFixed(1)} MiB` +
+      (configured ? (media.utype === "1" ? " · 整文件上传" : " · 分 " + media.parts + " 片上传") : "")
+    : auto && configured ? "自动投稿仅对本次导出生效。导出失败、取消或重启服务后需重新安排。" : "";
   detail = null;
   openModal(
     "B 站投稿",
     `<form id="bili-form">
-      <div class="info"><span class="badge ${configured ? "done" : ""}">${configured ? "已配置凭证" : "未配置授权"}</span>${summary}</div>
+      <div class="info"><span class="badge ${configured ? "done" : ""}">${configured ? "已配置凭证" : "手动投稿可用"}</span>${summary}</div>
       ${error ? `<div class="error">${html(error)}</div>` : ""}
       ${(media?.soft ?? (j.position === "soft")) ? '<p class="error">成片使用软字幕，平台转码后字幕可能丢失。建议先重新导出硬字幕。</p>' : ""}
+      <details id="manual-post" class="writing-panel" data-job="${j.id}" ${configured ? "" : "open"}>
+        <summary>手动投稿</summary>
+        <p class="sub">复制下方表单的当前内容，简介包含已启用的模板。在创作中心登录、选择文件并确认投稿。无需 API 授权。</p>
+        <div class="manual-actions">
+          <button type="button" data-copy="title">复制标题</button>
+          <button type="button" data-copy="tag">复制标签</button>
+          <button type="button" data-copy="desc">复制简介</button>
+          <button type="button" data-copy="url">复制来源</button>
+        </div>
+        <div class="manual-actions">
+          <a class="btn" id="manual-cover" download hidden>下载封面</a>
+          <span class="sub" id="manual-wait">导出后可取用成片</span>
+          ${info.finder ? '<button type="button" id="manual-reveal" hidden>在 Finder 中显示成片</button>' : ""}
+          <a class="btn" id="manual-file" href="${file(j, "final.mp4")}" download hidden>下载成片</a>
+          <a id="creator" href="https://member.bilibili.com/platform/upload/video/frame" rel="noopener noreferrer" target="_blank">打开 B 站创作中心 ↗</a>
+        </div>
+        <textarea id="manual-text" aria-label="手动复制文本" rows="3" readonly hidden></textarea>
+      </details>
       <div class="writing-field">
         <div class="writing-row">
           <label for="bili-title">稿件标题</label>
@@ -508,7 +600,7 @@ async function publicationEditor(j) {
         <textarea id="bili-desc" name="desc" rows="3" placeholder="填写正文，或从原视频简介中选择原文或译文">${html(draft.desc || "")}</textarea>
         <div class="sub" id="desc-count" role="status"></div>
       </div>
-      <p class="sub">${configured ? "请确认有权发布此内容。投稿会将封面、成片和稿件信息发送至 B 站审核。" : "草稿和封面仅保存在本机。配置 B 站授权后可获取最新分区并投稿。"}</p>
+      <p class="sub">${configured ? "请确认有权发布此内容。投稿会将封面、成片和稿件信息发送至 B 站审核。" : "尚未配置 B 站 API。手动投稿请在创作中心选择分区。保存草稿只写入本机。"}</p>
       <div class="controls">
         <button id="back" type="button">返回</button>
         <button type="submit" class="${ready ? "" : "primary"}">保存本地草稿</button>
@@ -520,9 +612,11 @@ async function publicationEditor(j) {
     fields = form.elements,
     send = $("#publish");
   const descriptionPrefix = writingTools(form, endpoint, info, j.bilibili?.draft);
+  manualPosting(form, j, endpoint, descriptionPrefix);
   fields.copyright.value = draft.copyright || 2;
   fields.copyright.onchange = () => {
     $("#source-link").hidden = fields.copyright.value !== "2";
+    $('[data-copy="url"]', form).hidden = fields.copyright.value !== "2";
     $("#no-reprint").hidden = fields.copyright.value !== "1";
   };
   fields.copyright.onchange();
@@ -542,6 +636,10 @@ async function publicationEditor(j) {
   coverPicker(form, endpoint, draft.cover, (key, loaded) => {
     cover = key;
     coverReady = loaded;
+    const link = $("#manual-cover", form);
+    link.hidden = !loaded;
+    if (loaded) link.href = endpoint + "/cover/" + key + "?download=true";
+    else link.removeAttribute("href");
     updateButtons();
   });
   async function submit(publish) {
@@ -607,8 +705,21 @@ async function editor(j) {
     <label>字号<select id="edit-size">${$("#size").innerHTML}</select></label>
     <label>视频编码<select id="edit-encoding">${$("#encoding").innerHTML}</select></label></div>
     <p class="profile" id="edit-info"></p>
-    <p class="sub">不会再调用 DeepSeek。请同步修改译文，清空同一句的所有文本可移除该句。导出成功后替换原成片。</p>
+    <p class="sub">清空同一句的所有文本可移除该句。手动修改和重新导出不调用 DeepSeek。导出成功后替换原成片。</p>
     ${j.files.includes("final.mp4") ? player(j) : ""}
+    <section id="proofread">
+      <div class="proof-head">
+        <button id="proof-run" type="button">智能校对</button>
+        <span id="proof-status" role="status">预览修改前后，勾选后采用</span>
+      </div>
+      <p class="sub">点击校对会将视频标题、本机已缓存的简介和当前字幕分批发给 DeepSeek，消耗 API 余额。建议仅写入编辑框，保存前请核对原片。</p>
+      <div class="proof-head" id="proof-tools" hidden>
+        <label><input type="checkbox" id="proof-all"> 全选</label>
+        <button id="proof-undo" class="plain" hidden>撤销上次采用</button>
+        <button id="proof-apply" class="primary" disabled>采用所选</button>
+      </div>
+      <div id="proof-list"></div>
+    </section>
     <div class="lines">${items
       .map(
         (
@@ -632,6 +743,7 @@ async function editor(j) {
     $("#edit-info").textContent = profileHelp(pos.value, encoding.value);
   };
   pos.onchange();
+  proofreader(j, items, Array.from(body.querySelectorAll(".line")));
   $("#back").onclick = () => show(j);
   $("#rebuild").onclick = async (e) => {
     const lines = Array.from(document.querySelectorAll(".line"), (el) => ({
@@ -667,6 +779,11 @@ document.addEventListener("click", async (e) => {
   if (!j) return;
   try {
     if (op === "view") return show(j);
+    if (op === "model") {
+      await api(url(j) + "/model", "POST", { model: $("#next-model", body).value });
+      await refresh();
+      return toast("转写模型已保存，任务尚未启动");
+    }
     if (op === "edit") return await editor(j);
     if (op === "bilibili") return await publicationEditor(j);
     if (op === "review") {
@@ -713,11 +830,14 @@ $("#status").onclick = async () => {
     "本机环境",
     `<ul class="timeline">
     <li>本地依赖<span>${health.missing.length ? html(health.missing.join(", ")) + " 未安装" : "已就绪"}</span></li>
+    <li>火山豆包 2.0 密钥<span>${health.doubao_key ? "已配置" : "未配置"}</span></li>
+    <li>文件版 TOS 配置<span>${health.tos ? "已配置" : "未配置"}</span></li>
     <li>Whisper 引擎<span>${health.native ? "本机优化版" : "系统版"} whisper.cpp</span></li>
     <li>DeepSeek 密钥<span>${health.key ? "已配置" : "未配置"}</span></li>
     <li>本机可用空间<span>${health.free} GB</span></li>
     <li>任务目录<span>项目下的 data/</span></li></ul>
-    <p class="sub">密钥保存在本机 .env 文件中，修改后在下次调用时生效。选择「日语原文」会跳过字幕翻译。投稿时可单独使用 DeepSeek 生成备选文案或翻译简介。</p>`,
+    <p class="sub">在火山引擎<a href="https://console.volcengine.com/speech/new/setting/activate?projectName=default" target="_blank" rel="noreferrer">开通录音文件识别 2.0 ↗</a>，再将<a href="https://console.volcengine.com/speech/new/setting/apikeys?projectName=default" target="_blank" rel="noreferrer">豆包语音 API Key ↗</a> 填入本机 .env 的 DOUBAO_API_KEY。流式版需开通流式语音识别 2.0 小时版。</p>
+    <p class="sub">默认文件版需按 .env.example 填写 TOS_BUCKET、TOS_REGION、TOS_ACCESS_KEY_ID 和 TOS_SECRET_ACCESS_KEY。仅授权私有桶的 jimaku/tmp-audio/ 目录，建议设置一天过期。配置在下次调用时生效，权限以实际请求为准。</p>`,
   );
 };
 async function refresh() {

@@ -9,6 +9,7 @@ from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
+from . import doubao, recording
 from .config import MODELS, PATH, youtube_url
 from .progress import Progress
 from .subtitles import Cue, append_cue, layout, parse_srt, srt, vtt
@@ -339,6 +340,8 @@ async def encode(folder, job, info, extra, update, progress):
     if soft and info["video"] == "h264":
         encoders = [("直接封装", ["-c:v", "copy"])]
     for index, (name, opts) in enumerate(encoders):
+        if index:
+            progress(0)
         update(encoder=name)
         try:
             await run(
@@ -440,6 +443,27 @@ class IncompleteText(Exception):
 
 
 async def recognize(folder, job, meter, audio, seconds, batches):
+    def batcher():
+        sent = 0
+
+        def publish(cues):
+            nonlocal sent
+            while batches is not None and len(cues) - sent >= BATCH_SIZE:
+                group = cues[sent : sent + BATCH_SIZE]
+                batches.put_nowait((sent, group, group[-1].end / (seconds * 1000)))
+                sent += BATCH_SIZE
+
+        return publish
+
+    if job["model"] == "doubao-tos":
+        with meter.stage("transcribe") as progress:
+            return await recording.transcribe(audio, seconds, progress)
+    if job["model"] == "doubao":
+        with meter.stage("transcribe") as progress:
+            cues = await doubao.transcribe(audio, progress, batcher())
+            save(folder / "recognition.srt", srt(cues, "ja"))
+            return cues
+
     model = MODELS[job["model"]]
     if not model.is_file():
         raise RuntimeError("缺少本地模型，请运行 ./setup.sh 后重试。")
@@ -448,10 +472,9 @@ async def recognize(folder, job, meter, audio, seconds, batches):
 
         async def attempt(*options):
             partial = []
-            sent = 0
+            publish = batcher()
 
             def asr(line):
-                nonlocal sent
                 if m := re.search(r"progress =\s*(\d+)%", line):
                     progress(int(m[1]) / 100)
                 if m := re.match(r"^\[([\d:.,]+ --> [\d:.,]+)\]\s*(.+)$", line):
@@ -459,11 +482,7 @@ async def recognize(folder, job, meter, audio, seconds, batches):
                         raise IncompleteText
                     if batches is not None:
                         append_cue(partial, m[1], m[2], seconds)
-                        if len(partial) - sent == BATCH_SIZE:
-                            batches.put_nowait(
-                                (sent, partial[sent:], partial[-1].end / (seconds * 1000))
-                            )
-                            sent = len(partial)
+                        publish(partial)
 
             await run(
                 folder,
@@ -539,6 +558,7 @@ async def translate_stream(folder, meter, batches):
 
 
 async def prepare(folder, job, meter):
+    await recording.cleanup(folder)
     ready = asyncio.get_running_loop().create_future()
     saved = folder / "lines.json"
     early = folder / "early-audio"
@@ -552,6 +572,11 @@ async def prepare(folder, job, meter):
         ready.set_result(folder / "source.mkv")
         info = await prepare_source(folder, job, meter, ready)
         return info, [Cue(**row) for row in json.loads(saved.read_text())]
+
+    if job["model"] in ("doubao", "doubao-tos") and not (folder / "recognition.srt").exists():
+        doubao.require_key()
+        if job["model"] == "doubao-tos":
+            recording.settings()
 
     batches = asyncio.Queue() if job["language"] != "ja" else None
     media = asyncio.create_task(prepare_source(folder, job, meter, ready))

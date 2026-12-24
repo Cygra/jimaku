@@ -172,3 +172,50 @@ function writingTools(form, endpoint, info, draft) {
   updateDescription();
   return prefix;
 }
+
+// The same draft can be taken to the user's browser without a developer account.
+function updateExportLinks(panel, job) {
+  const ready = job.status === "done" && job.files.includes("final.mp4");
+  $("#manual-wait", panel).hidden = ready;
+  $("#manual-file", panel).hidden = !ready;
+  const reveal = $("#manual-reveal", panel);
+  if (reveal) reveal.hidden = !ready;
+}
+
+function manualPosting(form, job, endpoint, prefix) {
+  const panel = $("#manual-post", form),
+    fields = form.elements,
+    fallback = $("#manual-text", panel);
+  updateExportLinks(panel, job);
+  const reveal = $("#manual-reveal", panel);
+  if (reveal) reveal.onclick = async () => {
+    try {
+      await api(endpoint + "/reveal", "POST");
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  for (const button of panel.querySelectorAll("[data-copy]")) {
+    button.onclick = async () => {
+      const values = {
+        title: fields.title.value.trim(),
+        tag: fields.tag.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean).join(","),
+        desc: [prefix(), fields.desc.value.trim()].filter(Boolean).join("\n\n"),
+        url: job.url,
+      };
+      const text = values[button.dataset.copy];
+      fallback.hidden = true;
+      if (!text) return toast("请先填写" + button.textContent.slice(2));
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("已" + button.textContent);
+      } catch {
+        fallback.hidden = false;
+        fallback.value = text;
+        fallback.focus();
+        fallback.select();
+        toast("浏览器未允许写入剪贴板，已选中文本，请手动复制。");
+      }
+    };
+  }
+}

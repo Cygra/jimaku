@@ -1,6 +1,7 @@
 """Per-export, opt-in publication. The export's own status is never changed here."""
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -105,6 +106,7 @@ async def inspect_export(request: Request, jid: str):
     source = pipeline.cached_source(folder)
     result = {
         "configured": bool(q.publisher.credentials),
+        "finder": sys.platform == "darwin",
         "template": writing.load_template(q.root),
         "source": source,
         "writing": writing.cached(folder, source or {"title": job["title"], "description": ""}),
@@ -212,14 +214,37 @@ async def custom_cover(request: Request, jid: str):
 
 
 @router.get("/api/jobs/{jid}/bilibili/cover/{key}")
-async def preview_cover(request: Request, jid: str, key: covers.CoverKey):
+async def preview_cover(request: Request, jid: str, key: covers.CoverKey, download: bool = False):
     q = request.app.state.queue
     q.get(jid)
     try:
         cover = await asyncio.to_thread(covers.stored, q.root / jid, key)
     except covers.CoverError as exc:
         raise HTTPException(404, str(exc)) from None
-    return Response(content=cover.data, media_type=cover.mime)
+    headers = {}
+    if download:
+        extension = "png" if cover.format == "png" else "jpg"
+        headers["Content-Disposition"] = f'attachment; filename="jimaku-{jid[:8]}.{extension}"'
+    return Response(content=cover.data, media_type=cover.mime, headers=headers)
+
+
+@router.post("/api/jobs/{jid}/bilibili/reveal")
+async def reveal_export(request: Request, jid: str):
+    """Reveal this finished local export without duplicating a large MP4."""
+    q = request.app.state.queue
+    job = q.get(jid)
+    video = q.root / jid / "final.mp4"
+    if job["status"] != "done" or not video.is_file():
+        raise HTTPException(409, "成片尚未就绪，请导出完成后再试。")
+    if sys.platform != "darwin":
+        raise HTTPException(409, "当前系统请使用下载成片。")
+    try:
+        proc = await asyncio.create_subprocess_exec("/usr/bin/open", "-R", str(video))
+        if await proc.wait() == 0:
+            return {"ok": True}
+    except OSError:
+        pass
+    raise HTTPException(500, "无法在 Finder 中定位，请使用下载成片。")
 
 
 def check_cover(folder, draft):

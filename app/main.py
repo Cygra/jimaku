@@ -5,18 +5,20 @@ import os
 import shutil
 import time
 from contextlib import asynccontextmanager, suppress
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import publication
-from .config import DATA, MODELS, PATH, ROOT, JobSpec, Render, key
-from .pipeline import SOURCE_FILE, pipeline
+from . import config, proofread, publication, recording
+from .config import DATA, MODELS, PATH, ROOT, JobSpec, Model, Render, doubao_key, key
+from .doubao import DoubaoError
+from .pipeline import SOURCE_FILE, cached_source, pipeline
 from .subtitles import clean
-from .translate import save
+from .translate import DeepSeekError, save
 
 FILES = ("final.mp4", "audio.srt", "zh.srt", "audio.ass", "subtitles.srt")
 TERMINAL = {"done", "failed", "cancelled"}
@@ -34,6 +36,8 @@ class Queue:
         self.publisher = publication.Publisher(self)
 
     def persist(self, job, **changes):
+        if changes.get("status") in TERMINAL:
+            job.pop("encode_eta", None)
         if changes.get("status") in ("failed", "cancelled") and publication.state(job) == "armed":
             changes["bilibili"] = {**job["bilibili"], **publication.interrupted(job)}
         job.update(changes)
@@ -116,6 +120,15 @@ class Queue:
         return self.enqueue(job)
 
     async def worker(self):
+        for job in list(self.jobs.values()):
+            folder = self.root / job["id"]
+            if (folder / recording.PENDING).exists():
+                try:
+                    await recording.cleanup(folder)
+                except (DoubaoError, OSError, ValueError, KeyError):
+                    self.persist(job, note="TOS 临时音频待清理，请检查配置后重试。")
+                else:
+                    self.persist(job, note="已清理上次中断时的 TOS 临时音频。")
         while not self.closing:
             jid, attempt = await self.todo.get()
             try:
@@ -172,6 +185,8 @@ class Queue:
             "active": job.get("active", {}) if job["status"] == "running" else {},
             "poster": (folder / "poster.jpg").is_file(),
             "reusable": job["status"] in TERMINAL and (folder / "source.mkv").is_file(),
+            "has_transcript": (folder / "recognition.srt").is_file(),
+            "tos_pending": (folder / recording.PENDING).exists(),
             "files": [f for f in FILES if (folder / f).is_file()],
             "editable": (folder / "lines.json").exists() and job["status"] in TERMINAL,
         }
@@ -225,6 +240,8 @@ async def status():
     bins = ["ffmpeg", "ffprobe", "whisper-cli", "deno"]
     return {
         "key": bool(key()),
+        "doubao_key": bool(doubao_key()),
+        "tos": all(config.tos_settings().values()),
         "missing": [b for b in bins if not shutil.which(b, path=PATH)]
         + [m.name for m in MODELS.values() if not m.exists()],
         "free": round(shutil.disk_usage(DATA).free / 2**30, 1),
@@ -257,6 +274,29 @@ async def retry(jid: str):
     return q.enqueue(job)
 
 
+@app.post("/api/jobs/{jid}/model")
+async def change_model(jid: str, model: Annotated[Model, Body(embed=True)]):
+    q = app.state.queue
+    job = q.get(jid)
+    publication.ensure_idle(job)
+    view = q.view(job)
+    if job["status"] not in ("failed", "cancelled") or view["editable"] or view["has_transcript"]:
+        raise HTTPException(409, "仅可切换未完成转写的已停止任务。已有字幕请新建任务并复用源片。")
+    if view["tos_pending"]:
+        raise HTTPException(409, "请先重试清理 TOS 临时音频。")
+    if job["model"] != model:
+        q.persist(
+            job,
+            model=model,
+            stage="",
+            percent=0,
+            active={},
+            error="",
+            note="已切换转写模型，点「重试」开始处理。",
+        )
+    return q.view(job)
+
+
 @app.get("/api/jobs/{jid}/lines")
 async def lines(jid: str):
     q = app.state.queue
@@ -264,6 +304,27 @@ async def lines(jid: str):
     if not q.view(job)["editable"]:
         raise HTTPException(409, "字幕暂不可编辑")
     return json.loads((q.root / jid / "lines.json").read_text())
+
+
+@app.post("/api/jobs/{jid}/proofread")
+async def suggestions(jid: str, batch: proofread.Batch):
+    q = app.state.queue
+    rows = await lines(jid)
+    job = q.get(jid)
+    publication.ensure_idle(job)
+    attempt = job["queued"]
+    folder = q.root / jid
+    source = cached_source(folder) or {"title": job["title"], "description": ""}
+    try:
+        data = proofread.material(source, rows, batch, job["language"] == "ja")
+        changes = await proofread.suggest(folder, data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except DeepSeekError as exc:
+        raise HTTPException(502, str(exc)) from None
+    if q.get(jid)["queued"] != attempt:
+        raise HTTPException(409, "任务已重新导出，请重新打开校对页。")
+    return {"changes": changes, "description": bool(source["description"])}
 
 
 @app.post("/api/jobs/{jid}/render")
@@ -302,6 +363,8 @@ async def remove(jid: str):
     publication.ensure_idle(job)
     if job["status"] not in TERMINAL:
         raise HTTPException(409, "请先取消任务")
+    if (q.root / jid / recording.PENDING).exists():
+        raise HTTPException(409, "TOS 临时音频还未确认删除，请检查权限并重启以重新清理。")
     shutil.rmtree(q.root / jid)
     del q.jobs[jid]
     return {"ok": True}

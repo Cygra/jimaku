@@ -1,17 +1,30 @@
-# B 站开放平台投稿接入
+# B 站投稿
 
-Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频稿件投递接口。每个本地任务对应一条单视频稿件。默认不连接 B 站，无需登录即可准备草稿和检查成片。没有读取浏览器 Cookie 的逻辑。
+**没有公司资质，直接用「手动投稿」。** 自行申请 B 站官方投稿 API 需要通过企业开发者认证，提交公司营业执照等材料。根据[开放平台入驻说明](https://openhome.bilibili.com/doc/4/cbdcee3b-f57e-5c7b-cf27-83892fb811c4)，目前暂未开放个人开发者入驻。已有获批应用的团队还需申请 `ARC_BASE` 权限，并取得投稿账号授权。
 
-## 后续授权
+## 个人账号与手动投稿
 
-1. 在开放平台申请入驻、创建应用并申请 `ARC_BASE`。应用获批后，发布账号也要授权这项权限。新增权限后需重新授权。见[账号授权](https://openhome.bilibili.com/doc/4/eaf0e2b5-bde9-b9a0-9be1-019bb455701c)。
+留空 `.env` 中的三个 `BILIBILI_*` 变量。Jimaku 无需登录即可准备草稿和检查成片，也不会读取浏览器 Cookie。
+
+1. 点任务标题 →「B 站投稿」，选好封面，填写标题、标签和简介。
+2. 展开「手动投稿」，按需复制标题、标签和简介。简介包含已启用的前置模板。转载时还可点「复制来源」。
+3. 点「下载封面」保存当前选中的图片。导出完成后，点「在 Finder 中显示成片」定位 `final.mp4`，或点「下载成片」。
+4. 点「打开 B 站创作中心」，用投稿账号在[创作中心](https://member.bilibili.com/platform/upload/video/frame)登录，上传成片和封面，粘贴文案，选择分区并确认提交。
+
+手动投稿后，请在创作中心查看审核状态。Jimaku 不会同步手动投稿结果，本地草稿仍会保留，请避免重复提交。
+
+## 已有开放平台应用时配置 API 投稿
+
+1. 在开放平台「管理中心 → 账号管理 → 身份信息」确认资质认证通过，再从「应用管理」创建或选择应用并申请 `ARC_BASE`。应用获批后，发布账号也要授权这项权限。新增权限后需重新授权。见[账号授权](https://openhome.bilibili.com/doc/4/eaf0e2b5-bde9-b9a0-9be1-019bb455701c)。
 2. 后续接入[网页 OAuth](https://openhome.bilibili.com/doc/4/aac73b2e-4ff2-b75c-4c96-35ced865797b) 时，先核对平台允许的回调域。PC 入口为 `https://account.bilibili.com/pc/account-pc/auth/oauth`，带 `client_id`、URL 编码的 `gourl` 和随机一次性 `state`。回调须校验 `state`。不要把工作台直接开放到公网，也不要假设平台接受本机回调地址。
 3. 由服务端向 `https://api.bilibili.com/x/account-oauth2/v1/token` 发 POST，用 `client_id`、`client_secret`、`grant_type=authorization_code` 和 `code` 换取令牌。检查返回的 `scopes` 是否包括 `ARC_BASE`。按文档的 UTC 到期时间 `expires_in` 在过期前通过同目录的 `refresh_token` 接口续期，使用 `grant_type=refresh_token`。刷新令牌只能用一次，需串行刷新并一起替换两个令牌。此流程暂未实现。
-4. 当前客户端可接收已有的有效凭证。在项目根目录的私有 `.env` 里填入 `BILIBILI_CLIENT_ID`、`BILIBILI_APP_SECRET`、`BILIBILI_ACCESS_TOKEN` 后重启。环境变量优先。应用密钥对应换取令牌时的 `client_secret`。不要把密钥放到前端、提交到 Git 或粘贴到日志。只在自己的机器上使用自己的凭证。
+4. 按[环境变量配置指南](configuration.md#b-站投稿)在项目根目录的私有 `.env` 里填入 `BILIBILI_CLIENT_ID`、`BILIBILI_APP_SECRET`、`BILIBILI_ACCESS_TOKEN`，然后重启工作台。不要把密钥放到前端、提交到 Git 或粘贴到日志。
 
 “已配置凭证”只表示启动时三个值齐全。打开投稿表单会请求分区列表，用此步骤检查签名和权限。没有账号切换界面，真实投稿前需确认令牌对应的发布账号。
 
 ## 接口与实现
+
+Jimaku 使用[开放平台](https://openhome.bilibili.com/doc)的服务端视频稿件投递接口，每个本地任务对应一条单视频稿件。
 
 下表的相对路径基于 `https://member.bilibili.com/arcopen/fn/archive/`。按[签名规范](https://openhome.bilibili.com/doc/4/8673959e-f7bb-56e6-6e68-d225f971b81b)使用 2.0 签名及 `Access-Token`。对实际发送的 UTF-8 JSON 取 MD5。文件不参与签名，无正文和仅含文件的封面请求都计算空串的 MD5。将六个小写 `x-bili-*` 头按名称排序，以换行连接 `名称:值`，末尾不加换行。用应用密钥计算 HMAC-SHA256，十六进制结果放入 `Authorization`。每个签名请求使用新的 nonce 和秒级时间戳。
 
@@ -62,6 +75,8 @@ Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频
 | 获取原图 | POST `{job}/cover/youtube` | 优先复用本机缓存，返回 `{"cover":"youtube"}` |
 | 上传图片到本机 | POST `{job}/cover/custom` | 正文为原始图片字节，返回 `cover` 标识，仅在本任务内有效 |
 | 预览封面 | GET `{job}/cover/{key}` | `key` 使用上述接口返回的 `cover` 值，只读本机文件 |
+| 下载选中封面 | GET `{job}/cover/{key}?download=true` | 保存已校验的原图，按实际格式使用 JPG 或 PNG 后缀 |
+| 在 Finder 中显示成片 | POST `{job}/reveal` | 仅限 macOS 已完成的任务，固定定位任务目录下的 `final.mp4` |
 | 保存草稿 | POST `{job}/draft` | 只写本机，分区可暂缺 |
 | 查询分区 | POST `/api/bilibili/categories` | 需配置凭证，返回 `tid` 和分区名称 |
 | 发起投稿 | POST `{job}/publish?mode=now&queued=…` | 仅适用于已完成的任务。改用 `mode=after_export` 可安排排队或运行中的任务。HTTP 202 只表示本机已接收 |

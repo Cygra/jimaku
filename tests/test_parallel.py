@@ -22,7 +22,10 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         (self.folder / "poster.jpg").touch()
-        self.job = {**JobSpec(url="https://youtu.be/abcdefghijk").model_dump(), "times": {}}
+        self.job = {
+            **JobSpec(url="https://youtu.be/abcdefghijk", model="small").model_dump(),
+            "times": {},
+        }
         self.meter = Progress(self.job, self.job.update)
         self.info = {
             "w": 1920,
@@ -41,6 +44,28 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
 
     async def prepare(self):
         return await asyncio.wait_for(prepare(self.folder, self.job, self.meter), 5)
+
+    def test_encode_eta_uses_fractional_position_and_current_attempt_only(self):
+        with patch("app.progress.time") as timer:
+            timer.time.return_value = 1000
+            timer.monotonic.return_value = self.meter.origin + 200
+            with self.meter.stage("encode") as progress:
+                progress(0)
+                self.assertIsNone(self.job["encode_eta"])
+                timer.monotonic.return_value += 3
+                progress(0.005)
+                self.assertEqual(self.job["active"], {"encode": 0})
+                self.assertAlmostEqual(self.job["encode_eta"], 1597)
+                timer.monotonic.return_value += 27
+                progress(0.25)
+                self.assertAlmostEqual(self.job["encode_eta"], 1090)
+                progress(0)
+                self.assertIsNone(self.job["encode_eta"])
+                timer.monotonic.return_value += 10
+                progress(0.5)
+                self.assertAlmostEqual(self.job["encode_eta"], 1010)
+            self.assertIsNone(self.job["encode_eta"])
+            self.assertEqual(self.job["times"]["encode"], 40)
 
     def audio_event(self, tmp, line):
         audio = tmp / "video.f140.m4a"
