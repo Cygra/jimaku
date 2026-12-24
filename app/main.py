@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import publication
 from .config import DATA, MODELS, PATH, ROOT, JobSpec, Render, key
 from .pipeline import pipeline
 from .subtitles import clean
@@ -30,8 +31,11 @@ class Queue:
         self.todo = asyncio.Queue()
         self.running = None
         self.closing = False
+        self.publisher = publication.Publisher(self)
 
     def persist(self, job, **changes):
+        if changes.get("status") in ("failed", "cancelled") and publication.state(job) == "armed":
+            changes["bilibili"] = {**job["bilibili"], **publication.interrupted(job)}
         job.update(changes)
         save(self.root / job["id"] / "job.json", json.dumps(job, ensure_ascii=False))
 
@@ -41,6 +45,8 @@ class Queue:
             if job["id"] != path.parent.name:
                 continue
             self.jobs[job["id"]] = job
+            if changes := publication.interrupted(job):
+                self.publisher.update(job, **changes)
             if job["status"] in ("running", "stopping"):
                 self.persist(job, status="failed", error="上次服务中断，可从已完成的步骤继续。")
         for j in sorted(self.jobs.values(), key=lambda j: j["queued"]):
@@ -140,6 +146,8 @@ class Queue:
                     )
                 else:
                     self.persist(job, status="done", ended=time.time(), percent=100)
+                    if publication.state(job) == "armed":
+                        self.publisher.start(job)
                 finally:
                     self.running = None
                     (folder / "building.mp4").unlink(missing_ok=True)
@@ -186,9 +194,11 @@ async def lifespan(app):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+            await q.publisher.close()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(publication.router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
@@ -261,6 +271,7 @@ async def render(jid: str, spec: Render):
     q = app.state.queue
     rows = await lines(jid)
     job = q.get(jid)
+    publication.ensure_idle(job)
     if len(rows) != len(spec.lines):
         raise HTTPException(422, "字幕条数不匹配")
     for row, edit in zip(rows, spec.lines, strict=False):
@@ -287,7 +298,9 @@ async def render(jid: str, spec: Render):
 @app.delete("/api/jobs/{jid}")
 async def remove(jid: str):
     q = app.state.queue
-    if q.get(jid)["status"] not in TERMINAL:
+    job = q.get(jid)
+    publication.ensure_idle(job)
+    if job["status"] not in TERMINAL:
         raise HTTPException(409, "请先取消任务")
     shutil.rmtree(q.root / jid)
     del q.jobs[jid]

@@ -82,7 +82,8 @@ async def probe(path):
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height:format=duration",
+            "stream=codec_type,codec_name,width,height,avg_frame_rate,channels,sample_rate,"
+            "bit_rate:format=duration",
             "-of",
             "json",
             path.name,
@@ -92,6 +93,7 @@ async def probe(path):
     if not {"video", "audio"} <= streams.keys():
         raise ValueError("音视频轨不全，请检查源视频。")
     v = streams["video"]
+    a = streams["audio"]
     seconds = float(data["format"]["duration"])
     if seconds <= 0:
         raise ValueError("视频时长无效。")
@@ -101,7 +103,11 @@ async def probe(path):
         "h": v["height"],
         "duration": seconds,
         "video": v["codec_name"],
-        "audio": streams["audio"]["codec_name"],
+        "audio": a["codec_name"],
+        "fps": v.get("avg_frame_rate"),
+        "channels": int(a.get("channels") or 0),
+        "sample_rate": int(a.get("sample_rate") or 0),
+        "audio_bps": int(a.get("bit_rate") or 0),
         "sub": "subtitle" in streams,
     }
 

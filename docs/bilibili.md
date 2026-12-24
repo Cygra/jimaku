@@ -1,0 +1,63 @@
+# B 站开放平台投稿接入
+
+Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频稿件投递接口。每个本地任务对应一条单视频稿件。默认不连接 B 站，无需登录即可准备草稿和检查成片。没有读取浏览器 Cookie 的逻辑。
+
+## 后续授权
+
+1. 在开放平台申请入驻、创建应用并申请 `ARC_BASE`。应用获批后，发布账号也要授权这项权限。新增权限后需重新授权。见[账号授权](https://openhome.bilibili.com/doc/4/eaf0e2b5-bde9-b9a0-9be1-019bb455701c)。
+2. 后续接入[网页 OAuth](https://openhome.bilibili.com/doc/4/aac73b2e-4ff2-b75c-4c96-35ced865797b) 时，先核对平台允许的回调域。PC 入口为 `https://account.bilibili.com/pc/account-pc/auth/oauth`，带 `client_id`、URL 编码的 `gourl` 和随机一次性 `state`。回调须校验 `state`。不要把工作台直接开放到公网，也不要假设平台接受本机回调地址。
+3. 由服务端向 `https://api.bilibili.com/x/account-oauth2/v1/token` 发 POST，用 `client_id`、`client_secret`、`grant_type=authorization_code` 和 `code` 换取令牌。检查返回的 `scopes` 是否包括 `ARC_BASE`。按文档的 UTC 到期时间 `expires_in` 在过期前通过同目录的 `refresh_token` 接口续期，使用 `grant_type=refresh_token`。刷新令牌只能用一次，需串行刷新并一起替换两个令牌。此流程暂未实现。
+4. 当前客户端可接收已有的有效凭证。在项目根目录的私有 `.env` 里填入 `BILIBILI_CLIENT_ID`、`BILIBILI_APP_SECRET`、`BILIBILI_ACCESS_TOKEN` 后重启。环境变量优先。应用密钥对应换取令牌时的 `client_secret`。不要把密钥放到前端、提交到 Git 或粘贴到日志。只在自己的机器上使用自己的凭证。
+
+“已配置凭证”只表示启动时三个值齐全。打开投稿表单会请求分区列表，用此步骤检查签名和权限。没有账号切换界面，真实投稿前需确认令牌对应的发布账号。
+
+## 接口与实现
+
+下表的相对路径基于 `https://member.bilibili.com/arcopen/fn/archive/`。按[签名规范](https://openhome.bilibili.com/doc/4/8673959e-f7bb-56e6-6e68-d225f971b81b)使用 2.0 签名及 `Access-Token`。对实际发送的 UTF-8 请求体取 MD5，无正文时计算空串的 MD5。将六个小写 `x-bili-*` 头按名称排序，以换行连接 `名称:值`，末尾不加换行。用应用密钥计算 HMAC-SHA256，十六进制结果放入 `Authorization`。每个签名请求使用新的 nonce 和秒级时间戳。
+
+| 环节与官方说明 | 请求 | Jimaku 的处理 |
+| --- | --- | --- |
+| [分区](https://openhome.bilibili.com/doc/4/4f13299b-5316-142f-df6a-87313eaf85a9) | GET `type/list` | 只选二级分区，发送文件前重新核对 `tid` |
+| [预处理](https://openhome.bilibili.com/doc/4/0c532c6a-e6fb-0aff-8021-905ae2409095) | POST `video/init` | JSON 传 `name=final.mp4` 和字符串 `utype`，取得 `data.upload_token` |
+| [小文件](https://openhome.bilibili.com/doc/4/f22a0eee-c92d-0f1d-f69c-be170cf533c7) | POST `https://openupos.bilivideo.com/video/v2/upload` | `utype="1"`，用一个请求流式发送文件，无需合片 |
+| [分片](https://openhome.bilibili.com/doc/4/733a520a-c50f-7bb4-17cb-35338ba20500) | POST `https://openupos.bilivideo.com/video/v2/part/upload` | `utype="0"`，查询参数 `part_number` 从 1 递增。每片 10 MiB，尾片可较短 |
+| [合片](https://openhome.bilibili.com/doc/4/0828e499-38d8-9e58-2a70-a7eaebf9dd64) | POST `video/complete` | 仅全片上传成功后调用。无正文，无需分片数 |
+| [提交](https://openhome.bilibili.com/doc/4/f7fc57dd-55a1-5cb1-cba4-61fb2994bf0f) | POST `add-by-utoken` | 取得 `data.resource_id` 后标记已提交，等待审核 |
+| [审核查询](https://openhome.bilibili.com/doc/4/d9554788-dcef-f139-6217-b487d41c3826) | GET `view` | 用 `resource_id` 查询，显示 `addit_info.state_desc` 与退回原因 |
+
+上传、合片和提交都将 `upload_token` 放在 URL 查询参数中。两个 `openupos` 请求只传 `application/octet-stream` 裸视频字节，不发送应用签名和账号令牌，也不使用表单包装。逐次检查 HTTP 状态和 JSON 中的整数 `code`。仅分片网络异常或 HTTP 5xx 时，允许在合片前用相同分片号最多重试两次。
+
+标题、标签总长、简介分别最多 79、199、249 字。多个标签用英文逗号连接。转载使用 `copyright=2` 并填入规范化的 YouTube 来源网址，原创使用 `copyright=1`，可选择 `no_reprint`。未传可选封面、话题或活动参数。任务缩略图宽度仅 320 像素，不满足[封面接口](https://openhome.bilibili.com/doc/4/8243399e-50e3-4058-7f01-1ebe4c632cf8)的最低尺寸。
+
+### 本地检查的范围
+
+- 以实际成片为准。按二进制单位解释文档中的 100 MB 直传界线和 4 GB 上限。时长需少于 5 小时。[接口概览](https://openhome.bilibili.com/doc/4/1c4302da-8171-d036-5400-ca0dec077045)和预处理页的最大高度不一致，采用预处理页较严格的 4096 × 2160。检查平均帧率不超过 120 fps，以及 FFprobe 可读出的音轨声道、采样率和码率上限。
+- 未逐帧检查峰值码率、关键帧间距或 HDR 属性。软字幕轨能否留存需实测。通过本地检查不代表平台转码或审核成功。
+- 临时上传令牌只在内存中使用。中断后需重新上传。提交请求若超时、响应不完整或中途关机，会保留“提交结果未知”并锁定该任务的再次提交。成功提交后同样禁止该任务重复投稿。工具不修改或删除平台已有稿件。
+
+## 工作台本地接口
+
+本地脚本可通过 `GET /api/jobs` 取任务的 `id`、本次导出的 `queued` 原值和 `bilibili` 状态。以下 `{job}` 代表 `/api/jobs/{id}/bilibili`。POST 请求沿用工作台的 `X-Jimaku: 1` 请求头。有正文时使用 JSON。
+
+| 操作 | 本地接口 | 行为 |
+| --- | --- | --- |
+| 查看准备情况 | GET `{job}` | 返回配置标志及成片检查结果，不访问平台 |
+| 保存草稿 | POST `{job}/draft` | 只写本机，分区可暂缺 |
+| 查询分区 | POST `/api/bilibili/categories` | 需配置凭证，返回 `tid` 和分区名称 |
+| 发起投稿 | POST `{job}/publish?mode=now&queued=…` | 仅适用于已完成的任务。改用 `mode=after_export` 可安排排队或运行中的任务。HTTP 202 只表示本机已接收 |
+| 撤销安排 | POST `{job}/disarm` | 只在等待本次导出时生效 |
+| 查询审核 | POST `{job}/review` | 使用该任务已保存的稿件 ID |
+
+保存草稿和发起投稿均需传入当次的稿件字段。下例只展示 JSON 格式，分区 ID 应以当前接口返回为准。
+
+```json
+{"title":"示例标题","tag":"日语,字幕","tid":21,"desc":"","copyright":2,"no_reprint":false}
+```
+
+成片路径和转载来源均由本机服务从任务读取。提交接口不会从客户端接收文件路径、平台令牌或目标地址。导出任务的 `status` 与稿件的 `bilibili.state` 相互独立。请根据后者的 `submitted`、`failed`、`unknown` 判断结果。
+
+## 联调清单
+
+- 无授权时可运行 `python -m unittest discover -s tests -p test_bilibili.py -v`。测试使用 HTTPX MockTransport 和临时任务目录，检查实际请求字节、签名、分片重试和任务状态。
+- [官方沙盒](https://openhome.bilibili.com/doc/4/c5fcba1e-58eb-2f84-c86b-88028b0656c0)仍需应用权限和用户令牌。沙盒文档列出的是 `/mock/video/part/*` 和 `/mock/arcopen/fn/archive/add` 等路径，不能直接给正式 URL 加前缀。当前客户端使用正式接口，**配置真实令牌后点击投稿会实际送审**。
+- 获得授权后先只读核对分区。待确认可真实投稿，再用有权发布的短片验证直传、无自定义封面的处理和审核查询，用大于 100 MiB 的测试片验证分片合并、转码及平台播放效果。对照创作中心检查来源、分区、字幕和稿件数量。
