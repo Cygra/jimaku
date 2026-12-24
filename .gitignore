@@ -1,0 +1,17 @@
+.env*
+!.env.example
+.venv/
+data/
+models/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
+.pytest_cache/
+.ruff_cache/
+*.mp4
+*.mkv
+*.wav
+*.webm
+*.srt
+*.ass
