@@ -215,7 +215,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             patch("app.pipeline.probe", return_value=info),
         ):
             await encode(self.root, job, info, 0, job.update, lambda _: None)
-        self.assertEqual(job["encoder"], "x264")
+        self.assertEqual(job["encoder"], "x264 高画质")
         self.assertIn("libx264", cmd.await_args.args)
 
     @unittest.skipUnless(

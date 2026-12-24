@@ -4,14 +4,15 @@ import os
 import re
 import signal
 import sys
-import time
+import wave
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
 from .config import MODELS, PATH
-from .subtitles import Cue, layout, parse_srt, srt, vtt
-from .translate import save, translate
+from .progress import Progress
+from .subtitles import Cue, append_cue, layout, parse_srt, srt, vtt
+from .translate import BATCH_SIZE, save, translate, translation_client
 
 
 class CommandError(RuntimeError):
@@ -105,21 +106,37 @@ async def probe(path):
     }
 
 
-async def download(folder, job, update, progress):
+async def download(folder, job, update, progress, ready):
     tmp = folder / "fetch"
     tmp.mkdir(exist_ok=True)
 
     def handle(line):
         if line.startswith("TITLE "):
             update(title=json.loads(line[6:]))
-        if m := re.match(r"DL (\S+) +([\d.]+)%", line):
-            audio = m[1] == "none"
-            progress((0.86 if audio else 0) + float(m[2]) / 100 * (0.11 if audio else 0.86))
+        if m := re.fullmatch(r'DL (\S+) (\S+) "([^"]+)"\s+([\d.]+)%', line):
+            codec, state, name, percent = m.groups()
+            audio = codec == "none"
+            progress((0 if audio else 0.12) + float(percent) / 100 * (0.12 if audio else 0.85))
+            if (
+                audio
+                and state == "finished"
+                and not ready.done()
+                and re.fullmatch(r"video\.f[\w.-]+", name)
+            ):
+                # yt-dlp removes component files after merging. Pin just this inode.
+                # Unsupported names/filesystems simply wait for the multiplexed file.
+                early = folder / "early-audio"
+                try:
+                    early.hardlink_to(tmp / name)
+                except OSError:
+                    return
+                ready.set_result(early)
 
-    fmt = "bv[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv[height<=1080]+ba/b[height<=1080]/bv+ba/b"
+    fmt = "ba[ext=m4a]+bv[height<=1080][vcodec^=avc1]/b[height<=1080][ext=mp4]/ba+bv[height<=1080]/b[height<=1080]/ba+bv/b"
     await run(
         tmp,
         sys.executable,
+        "-u",
         "-m",
         "yt_dlp",
         "--ignore-config",
@@ -133,7 +150,7 @@ async def download(folder, job, update, progress):
         "--progress-delta",
         "0.8",
         "--progress-template",
-        "download:DL %(info.vcodec)s %(progress._percent_str)s",
+        "download:DL %(info.vcodec)s %(progress.status)s %(progress.filename)j %(progress._percent_str)s",
         "--print",
         "before_dl:TITLE %(title)j",
         "--socket-timeout",
@@ -156,8 +173,9 @@ async def download(folder, job, update, progress):
     source = tmp / "video.mkv"
     if not source.exists():
         raise ValueError("未获得视频，请确认链接可用且不是直播或预告。")
-    await probe(source)
+    info = await probe(source)
     source.replace(folder / "source.mkv")
+    return info
 
 
 FF = (
@@ -214,39 +232,48 @@ async def encode(folder, job, info, extra, update, progress):
     audio = ["-c:a", "copy"] if info["audio"] == "aac" else ["-c:a", "aac", "-b:a", "192k"]
     # Keep enough headroom for subtitles without using 1080p action-scene rates for a lecture.
     bitrate = round(max(800, min(20000, w * h * 0.005, max(w * h * 0.00165, info["kbps"] * 1.65))))
-    encoders = [
-        (
-            "VideoToolbox",
-            [
-                "-c:v",
-                "h264_videotoolbox",
-                "-allow_sw",
-                "0",
-                "-b:v",
-                f"{bitrate}k",
-                "-profile:v",
-                "high",
-                "-pix_fmt",
-                "yuv420p",
-            ],
-        ),
-        (
-            "x264",
-            [
-                "-c:v",
-                "libx264",
-                "-crf",
-                "19",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-            ],
-        ),
-    ]
+    hw = (
+        "VideoToolbox",
+        [
+            "-c:v",
+            "h264_videotoolbox",
+            "-allow_sw",
+            "0",
+            "-b:v",
+            f"{bitrate}k",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    quality = (
+        "x264 高画质",
+        ["-c:v", "libx264", "-crf", "19", "-preset", "superfast", "-pix_fmt", "yuv420p"],
+    )
+    # Retain subpixel refinement, 8x8 transforms and entropy coding. Unmodified
+    # ultrafast needs substantially more space to preserve the same detail.
+    fast = (
+        "x264 快速",
+        [
+            "-c:v",
+            "libx264",
+            "-crf",
+            "21",
+            "-preset",
+            "ultrafast",
+            "-x264-params",
+            "8x8dct=1:subme=1:me=dia:cabac=1:deblock=0,0",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+    # Jobs created before the profile selector used hardware by default.
+    profile = job.get("encoding", "hardware")
+    encoders = {"hardware": [hw, quality], "fast": [fast, quality], "quality": [quality]}[profile]
     if soft and info["video"] == "h264":
         encoders = [("直接封装", ["-c:v", "copy"])]
-    for name, opts in encoders:
+    for index, (name, opts) in enumerate(encoders):
         update(encoder=name)
         try:
             await run(
@@ -270,40 +297,22 @@ async def encode(folder, job, info, extra, update, progress):
             (folder / "building.mp4").replace(folder / "final.mp4")
             return
         except CommandError:
-            if name != "VideoToolbox":
+            if index + 1 == len(encoders):
                 raise
-            update(note="硬件编码不可用，已切换到 x264。")
+            update(note=f"{name} 编码失败，已切换到 {encoders[index + 1][0]}。")
 
 
-async def pipeline(folder, job, update):
-    start = 0
-    stage = ""
-
-    def begin(name):
-        nonlocal stage, start
-        stage = name
-        start = time.monotonic()
-        update(stage=stage, percent=0)
-
-    def progress(fraction):
-        value = min(int(fraction * 100), 99)
-        if value > job["percent"]:
-            update(percent=value)
-
-    def end():
-        update(
-            times={**job["times"], stage: round(time.monotonic() - start, 2)},
-            percent=100,
-        )
-
+async def prepare_source(folder, job, meter, ready):
     source = folder / "source.mkv"
     if not source.exists():
-        begin("download")
-        await download(folder, job, update, progress)
-        end()
-    info = await probe(source)
+        with meter.stage("download") as progress:
+            info = await download(folder, job, meter.update, progress, ready)
+    else:
+        info = await probe(source)
+    if not ready.done():
+        ready.set_result(source)
     seconds = info["duration"]
-    update(duration=seconds, resolution=f"{info['w']} × {info['h']}")
+    meter.update(duration=seconds, resolution=f"{info['w']} × {info['h']}")
     if not (folder / "poster.jpg").exists():
         try:
             await run(
@@ -316,7 +325,7 @@ async def pipeline(folder, job, update):
                 "-ss",
                 str(min(seconds / 4, 2)),
                 "-i",
-                "source.mkv",
+                source.name,
                 "-frames:v",
                 "1",
                 "-vf",
@@ -327,17 +336,20 @@ async def pipeline(folder, job, update):
             )
             (folder / "preview.jpg").replace(folder / "poster.jpg")
         except (CommandError, FileNotFoundError):
-            pass  # A missing poster should never prevent processing a video.
+            pass  # Poster creation is optional.
+    return info
+
+
+async def extract(folder, path, meter):
     audio = folder / "speech.wav"
-    raw = folder / "recognition.srt"
-    if not raw.exists():
-        if not audio.exists():
-            begin("extract")
+    if not audio.exists():
+        duration = meter.job.get("duration")
+        with meter.stage("extract") as progress:
             await run(
                 folder,
                 *FF,
                 "-i",
-                "source.mkv",
+                path.name,
                 "-map",
                 "0:a:0",
                 "-vn",
@@ -348,67 +360,168 @@ async def pipeline(folder, job, update):
                 "-c:a",
                 "pcm_s16le",
                 "tmp.wav",
-                line=ff_progress(seconds, progress),
+                line=ff_progress(duration, progress) if duration else None,
             )
             (folder / "tmp.wav").replace(audio)
-            end()
-        begin("transcribe")
+    with wave.open(str(audio), "rb") as wav:
+        seconds = wav.getnframes() / wav.getframerate()
+    if seconds <= 0:
+        raise ValueError("音轨时长无效。")
+    return audio, seconds
 
-        def asr(line):
-            if m := re.search(r"progress =\s*(\d+)%", line):
-                progress(int(m[1]) / 100)
 
-        model = MODELS[job["model"]]
-        if not model.is_file():
-            raise RuntimeError("缺少本地模型，请运行 ./setup.sh 后重试。")
-        await run(
-            folder,
-            "whisper-cli",
-            "-t",
-            "4",
-            "-bo",
-            "1",
-            "-bs",
-            "1",
-            "-nf",
-            "-pp",
-            "-osrt",
-            "-l",
-            "ja",
-            "-m",
-            model,
-            "-of",
-            "whisper",
-            "-f",
-            audio.name,
-            line=asr,
-        )
-        parse_srt((folder / "whisper.srt").read_text(), seconds)
-        (folder / "whisper.srt").replace(raw)
-        end()
-    audio.unlink(missing_ok=True)
-    saved = folder / "lines.json"
-    lang = job["language"]
-    if saved.exists():
-        cues = [Cue(**row) for row in json.loads(saved.read_text())]
+class IncompleteText(Exception):
+    """Whisper can cut a multibyte token short at a decoding boundary."""
+
+
+async def recognize(folder, job, meter, audio, seconds, batches):
+    model = MODELS[job["model"]]
+    if not model.is_file():
+        raise RuntimeError("缺少本地模型，请运行 ./setup.sh 后重试。")
+    raw = folder / "whisper.srt"
+    with meter.stage("transcribe") as progress:
+
+        async def attempt(*options):
+            partial = []
+            sent = 0
+
+            def asr(line):
+                nonlocal sent
+                if m := re.search(r"progress =\s*(\d+)%", line):
+                    progress(int(m[1]) / 100)
+                if m := re.match(r"^\[([\d:.,]+ --> [\d:.,]+)\]\s*(.+)$", line):
+                    if "\ufffd" in m[2]:
+                        raise IncompleteText
+                    if batches is not None:
+                        append_cue(partial, m[1], m[2], seconds)
+                        if len(partial) - sent == BATCH_SIZE:
+                            batches.put_nowait(
+                                (sent, partial[sent:], partial[-1].end / (seconds * 1000))
+                            )
+                            sent = len(partial)
+
+            await run(
+                folder,
+                "whisper-cli",
+                "-t",
+                "4",
+                "-bo",
+                "1",
+                "-bs",
+                "1",
+                *options,
+                "-pp",
+                "-osrt",
+                "-l",
+                "ja",
+                "-m",
+                model,
+                "-of",
+                "whisper",
+                "-f",
+                audio.name,
+                line=asr,
+            )
+            return parse_srt(raw.read_text(encoding="utf-8"), seconds)
+
+        try:
+            cues = await attempt("-nf")
+        except (IncompleteText, UnicodeDecodeError):
+            # Do not silently discard a partial Japanese token or send it to the API.
+            meter.update(note="识别结果含残缺字符，已清除上下文并重新转写。")
+            progress(0)
+            try:
+                cues = await attempt("-mc", "0")
+            except (IncompleteText, UnicodeDecodeError) as exc:
+                raise RuntimeError("重试后仍有残缺字符，请尝试其他转写模型。") from exc
+        raw.replace(folder / "recognition.srt")
+    return cues
+
+
+async def prepare_text(folder, job, meter, ready, media, batches):
+    path = await ready
+    raw = folder / "recognition.srt"
+    if raw.exists():
+        cues = parse_srt(raw.read_text(), (await media)["duration"])
     else:
-        cues = parse_srt(raw.read_text(), seconds)
+        try:
+            audio, seconds = await extract(folder, path, meter)
+        except (CommandError, wave.Error, ValueError, EOFError):
+            if path.name != "early-audio":
+                raise
+            await media
+            (folder / "speech.wav").unlink(missing_ok=True)
+            audio, seconds = await extract(folder, folder / "source.mkv", meter)
+        cues = await recognize(folder, job, meter, audio, seconds, batches)
+        audio.unlink(missing_ok=True)
+    save(folder / "audio.srt", srt(cues, "ja"))
+    if batches is not None:
+        # The definitive SRT may differ from the incremental stdout. Recheck
+        # every batch by exact ordered text and IDs before using any translation.
+        batches.put_nowait((None, cues, 1))
+    return cues
+
+
+async def translate_stream(folder, meter, batches):
+    offset, group, fraction = await batches.get()
+    with meter.stage("translate") as progress:
+        async with translation_client() as client:
+            while offset is not None:
+                await translate(group, folder, lambda _: None, offset=offset, client=client)
+                progress(fraction)
+                offset, group, fraction = await batches.get()
+            await translate(group, folder, progress, client=client)
+
+
+async def prepare(folder, job, meter):
+    ready = asyncio.get_running_loop().create_future()
+    saved = folder / "lines.json"
+    early = folder / "early-audio"
+    early.unlink(missing_ok=True)
+    if not saved.exists() and not (folder / "source.mkv").exists():
+        # A previous, interrupted download might have selected a different track.
+        # Never combine speculative recognition from that attempt with new media.
+        for name in ("speech.wav", "recognition.srt", "audio.srt"):
+            (folder / name).unlink(missing_ok=True)
+    if saved.exists():
+        ready.set_result(folder / "source.mkv")
+        info = await prepare_source(folder, job, meter, ready)
+        return info, [Cue(**row) for row in json.loads(saved.read_text())]
+
+    batches = asyncio.Queue() if job["language"] != "ja" else None
+    media = asyncio.create_task(prepare_source(folder, job, meter, ready))
+    text = asyncio.create_task(prepare_text(folder, job, meter, ready, media, batches))
+    tasks = [media, text]
+    try:
+        if batches is not None:
+            translator = asyncio.create_task(translate_stream(folder, meter, batches))
+            tasks.append(translator)
+        # Let a usable transcript finish even when the API is unavailable.
+        info, cues = await asyncio.gather(media, text)
+        if batches is not None:
+            await translator
+        save(saved, json.dumps([asdict(c) for c in cues], ensure_ascii=False))
+        return info, cues
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        early.unlink(missing_ok=True)
+
+
+async def pipeline(folder, job, update):
+    meter = Progress(job, update)
+    info, cues = await prepare(folder, job, meter)
+    lang = job["language"]
+    with meter.stage("style"):
         save(folder / "audio.srt", srt(cues, "ja"))
         if lang != "ja":
-            begin("translate")
-            await translate(cues, folder, progress)
-            end()
-        save(saved, json.dumps([asdict(c) for c in cues], ensure_ascii=False))
-    begin("style")
-    save(folder / "audio.srt", srt(cues, "ja"))
-    if lang != "ja":
-        save(folder / "zh.srt", srt(cues, "zh"))
-    ass, extra, pages = layout(cues, info["w"], info["h"], lang, job["size"], job["position"])
-    save(folder / "audio.ass", ass)
-    save(folder / "subtitles.srt", srt(pages, lang))
-    if job["position"] == "soft":
-        save(folder / "preview.vtt", vtt(pages, lang))
-    end()
-    begin("encode")
-    await encode(folder, job, info, extra, update, progress)
-    end()
+            save(folder / "zh.srt", srt(cues, "zh"))
+        ass, extra, pages = layout(cues, info["w"], info["h"], lang, job["size"], job["position"])
+        save(folder / "audio.ass", ass)
+        save(folder / "subtitles.srt", srt(pages, lang))
+        if job["position"] == "soft":
+            save(folder / "preview.vtt", vtt(pages, lang))
+    with meter.stage("encode") as progress:
+        await encode(folder, job, info, extra, update, progress)

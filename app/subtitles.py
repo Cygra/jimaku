@@ -28,34 +28,38 @@ def stamp(t, ass=False):
     return f"{h:02}:{minutes:02}:{seconds % 60:02},{fraction:03}"
 
 
-def parse_srt(text, duration):
+def append_cue(result, timing, text, duration):
+    """Apply the same timestamp and echo handling to live and finalized segments."""
+
     def ms(h, m, s, f):
         return ((int(h) * 60 + int(m)) * 60 + int(s)) * 1000 + int(f)
 
+    times = re.findall(r"(\d+):(\d+):(\d+)[,.](\d{3})", timing)
+    if len(times) != 2:
+        return
+    a, b = (ms(*t) for t in times)
+    a = max(a, result[-1].end if result else 0)
+    b = min(b, round(duration * 1000))
+    ja = clean(text)
+    # Sometimes the decoder emits an impossibly short echo at a window boundary.
+    if (
+        result
+        and 0 < b - a < 400
+        and a - result[-1].end < 300
+        and len(ja) >= 5
+        and result[-1].ja.endswith(ja)
+    ):
+        result[-1].end = b
+    elif b - a >= 20 and ja:
+        result.append(Cue(a, b, ja))
+
+
+def parse_srt(text, duration):
     result = []
     for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
         lines = block.splitlines()
-        if len(lines) < 3:
-            continue
-        times = re.findall(r"(\d+):(\d+):(\d+)[,.](\d{3})", lines[1])
-        if len(times) != 2:
-            continue
-        a, b = (ms(*t) for t in times)
-        a = max(a, result[-1].end if result else 0)
-        b = min(b, round(duration * 1000))
-        ja = clean(" ".join(lines[2:]))
-        # Sometimes the decoder emits an impossibly short echo at a window boundary.
-        if (
-            result
-            and 0 < b - a < 400
-            and a - result[-1].end < 300
-            and len(ja) >= 5
-            and result[-1].ja.endswith(ja)
-        ):
-            result[-1].end = b
-            continue
-        if b - a >= 20 and ja:
-            result.append(Cue(a, b, ja))
+        if len(lines) >= 3:
+            append_cue(result, lines[1], " ".join(lines[2:]), duration)
     if not result:
         raise ValueError("没有识别到有效日语语音，请检查音轨或换一段视频。")
     return result

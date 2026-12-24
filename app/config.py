@@ -53,12 +53,14 @@ class Style(BaseModel):
     model_config = ConfigDict(extra="forbid")
     position: Literal["band", "bottom", "top", "soft"] = "band"
     size: Literal["normal", "large", "xl"] = "large"
+    encoding: Literal["fast", "hardware", "quality"] = "fast"
 
 
 class JobSpec(Style):
     url: str = Field(max_length=2048)
     model: Literal["small", "base", "turbo"] = "small"
     language: Literal["dual", "zh", "ja"] = "dual"
+    reuse_from: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     _validate_url = field_validator("url")(youtube_url)
 
 

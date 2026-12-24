@@ -113,10 +113,52 @@ async function api(path, method = "GET", data) {
   }
   return r.json();
 }
+function matchSource() {
+  const raw = $("#url").value.trim();
+  let id;
+  try {
+    const u = new URL(raw.includes("://") ? raw : "https://" + raw);
+    const path = u.pathname.replace(/\/+$/, "");
+    if (u.hostname === "youtu.be") id = path.slice(1);
+    else if (["www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"].includes(u.hostname)) {
+      if (path === "/watch") id = u.searchParams.get("v");
+      else if (/^\/(shorts|embed|live)\//.test(path)) id = path.split("/")[2];
+    }
+  } catch {
+    /* Incomplete input. The backend validates submitted URLs. */
+  }
+  const matches = jobs.filter((j) => j.reusable && id && j.url.endsWith("v=" + id));
+  const source = matches.find((j) => j.model === $("#model").value) || matches[0];
+  const box = $("#reuse");
+  box.disabled = !source;
+  box.parentElement.hidden = !source;
+  if (source) {
+    if (box.dataset.video !== id) box.checked = true;
+    box.dataset.video = id;
+    box.value = source.id;
+    $("#reuse-tip").textContent =
+      "复用 " +
+      date(source.created) +
+      " 的本地源片" +
+      (source.model === $("#model").value ? "及可用的原始字幕缓存" : "，用新模型转写") +
+      "。取消勾选可重新下载。";
+  }
+}
+$("#url").oninput = matchSource;
+function profileHelp(position, encoding) {
+  if (position === "soft") return "H.264 视频直接封装，其他格式按所选方式转码。";
+  return {
+    fast: "快速采用 x264，保留画面细节，CPU 占用和文件体积通常较大。",
+    hardware: "优先使用 VideoToolbox，降低 CPU 占用和文件体积。",
+    quality: "使用 x264 高画质预设，优先保留细节，导出用时较长。",
+  }[encoding];
+}
 function preview() {
+  matchSource();
   const lang = $("#language").value,
     pos = $("#position").value;
   $("#size").disabled = pos === "soft";
+  $("#profile-info").textContent = profileHelp(pos, $("#encoding").value);
   $("#preview").className = [pos, $("#size").value, lang].join(" ");
   $("#example").textContent = {
     band: "独立底栏保留原画面，不遮挡视频内容",
@@ -160,7 +202,22 @@ $("#tabs").onclick = (e) => {
   if (e.target.dataset.filter) choose(e.target.dataset.filter);
 };
 $("#search").oninput = () => draw();
+function stageStatus(j, k) {
+  if (j.reused?.includes(k)) return "已复用";
+  if (j.active?.[k] !== undefined) return "进行中 · " + j.active[k] + "%";
+  const interval = j.intervals?.[k];
+  if (k in j.times) {
+    if (interval) return interval[0].toFixed(1) + "–" + interval[1].toFixed(1) + " 秒 · " + time(j.times[k]);
+    return (j.intervals ? "已复用 · " : "") + time(j.times[k]);
+  }
+  return k === j.stage ? j.percent + "%" : "—";
+}
 function badge(j) {
+  if (j.status === "running" && Object.keys(j.active || {}).length > 1) {
+    return Object.entries(j.active)
+      .map(([k, v]) => `<span class="badge running">${stages[k]} ${v}%</span>`)
+      .join(" ");
+  }
   const label =
     j.status === "running" && j.stage ? stages[j.stage] + " " + j.percent + "%" : labels[j.status];
   return `<span class="badge ${j.status}">${label}</span>`;
@@ -174,7 +231,9 @@ function row(j) {
         : '<button data-op="retry">重试</button>';
   let state =
     j.status === "running"
-      ? `<progress value="${j.percent}" max="100"></progress>`
+      ? Object.keys(j.active || {}).length > 1
+        ? ""
+        : `<progress value="${j.percent}" max="100"></progress>`
       : `<span class="meta">${j.status === "done" ? (j.queued - j.created > 1 ? "本次 " : "用时 ") + time(j.ended - j.started) : stages[j.stage] || "等待处理"}</span>`;
   return `<article class="task" data-id="${j.id}">
     <button class="identity plain" data-op="view">
@@ -187,6 +246,7 @@ function row(j) {
     </article>`;
 }
 function draw() {
+  matchSource();
   const q = $("#search").value.trim().toLowerCase();
   const shown = jobs.filter(
     (j) =>
@@ -248,10 +308,10 @@ function show(j) {
       .filter(([k]) => !(k === "translate" && j.language === "ja"))
       .map(
         ([k, v]) =>
-          `<li><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${k in j.times ? time(j.times[k]) : k === j.stage ? j.percent + "%" : "—"}</span></li>`,
+          `<li><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${stageStatus(j, k)}</span></li>`,
       )
       .join("")}</ul>
-    <div class="sub">${html(j.note)} 各步骤用时包含已复用的结果。${j.status === "done" ? "本次用时 " + time(j.ended - j.started) : ""}</div>
+    <div class="sub">${html(j.note)} ${j.intervals ? "时间区间从本次启动算起，重叠步骤同时运行。" : "各步骤用时包含已复用的结果。"}${j.status === "done" ? "本次用时 " + time(j.ended - j.started) : ""}</div>
     <div class="files">${j.files.map((f) => `<a class="btn ${f === "final.mp4" ? "primary" : ""}" href="${file(j, f)}">${icon("download")}${files[f]}</a>`).join("")}</div>
     <div class="controls">${actions}</div></div>`,
   );
@@ -263,7 +323,9 @@ async function editor(j) {
     "校对与重新导出",
     `<div class="edit-style">
     <label>字幕位置<select id="edit-position">${$("#position").innerHTML}</select></label>
-    <label>字号<select id="edit-size">${$("#size").innerHTML}</select></label></div>
+    <label>字号<select id="edit-size">${$("#size").innerHTML}</select></label>
+    <label>视频编码<select id="edit-encoding">${$("#encoding").innerHTML}</select></label></div>
+    <p class="profile" id="edit-info"></p>
     <p class="sub">不会再调用 DeepSeek。请同步修改译文，清空同一句的所有文本可移除该句。导出成功后替换原成片。</p>
     ${j.files.includes("final.mp4") ? player(j) : ""}
     <div class="lines">${items
@@ -282,7 +344,12 @@ async function editor(j) {
     size = $("#edit-size");
   pos.value = j.position;
   size.value = j.size;
-  pos.onchange = () => (size.disabled = pos.value === "soft");
+  const encoding = $("#edit-encoding");
+  encoding.value = j.encoding || "hardware";
+  pos.onchange = encoding.onchange = () => {
+    size.disabled = pos.value === "soft";
+    $("#edit-info").textContent = profileHelp(pos.value, encoding.value);
+  };
   pos.onchange();
   $("#back").onclick = () => show(j);
   $("#rebuild").onclick = async (e) => {
@@ -292,7 +359,12 @@ async function editor(j) {
     }));
     e.target.disabled = true;
     try {
-      await api(url(j) + "/render", "POST", { lines, position: pos.value, size: size.value });
+      await api(url(j) + "/render", "POST", {
+        lines,
+        position: pos.value,
+        size: size.value,
+        encoding: encoding.value,
+      });
       modal.close();
       choose("all");
       await refresh();

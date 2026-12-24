@@ -267,7 +267,7 @@ input::placeholder {
 }
 .options {
   display: grid;
-  grid-template-columns: 1.05fr 1.17fr 1.17fr 0.85fr;
+  grid-template-columns: 1fr 1.16fr 1.17fr 0.76fr 0.96fr;
   gap: 14px;
 }
 .options label,
@@ -299,6 +299,17 @@ footer,
   gap: 7px;
   align-items: center;
   margin-top: 21px;
+}
+.profile {
+  font-size: 12px;
+  color: var(--quiet);
+  margin: 16px 0 6px;
+}
+.profile + .hint {
+  margin-top: 5px;
+}
+.badge.running {
+  margin-block: 2px;
 }
 .hint svg {
   height: 15px;
@@ -758,6 +769,11 @@ video {
     gap: 11px;
   }
 }
+@media (min-width: 891px) and (max-width: 990px) {
+  .options {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 @media (max-width: 890px) {
   .create {
     grid-template-columns: 1fr;
@@ -903,4 +919,34 @@ video {
   .files a {
     font-size: 12px;
   }
+}
+
+@media (max-width: 640px) {
+  .options label:last-child {
+    grid-column: 1/-1;
+  }
+  .timeline li {
+    font-size: 12px;
+    gap: 8px;
+  }
+  .timeline li span:last-child {
+    text-align: right;
+  }
+  .edit-style label {
+    min-width: 110px;
+  }
+}
+
+.reuse:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -6px 0 16px;
+  color: var(--green);
+  font-size: 13px;
+  cursor: pointer;
+}
+.reuse input {
+  accent-color: var(--green);
+  margin: 0;
 }

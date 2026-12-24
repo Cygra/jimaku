@@ -60,6 +60,8 @@ class Queue:
             error="",
             note="",
             stage="",
+            active={},
+            intervals={},
             percent=0,
             queued=time.time(),
             started=None,
@@ -70,8 +72,12 @@ class Queue:
         return job
 
     def create(self, spec):
+        previous = self.get(spec.reuse_from) if spec.reuse_from else None
+        if previous and (previous["url"] != spec.url or not self.view(previous)["reusable"]):
+            raise HTTPException(409, "所选源片已不可用，请刷新后重新选择。")
         jid = uuid4().hex
-        (self.root / jid).mkdir(mode=0o700)
+        folder = self.root / jid
+        folder.mkdir(mode=0o700)
         job = dict(
             **spec.model_dump(),
             id=jid,
@@ -81,6 +87,25 @@ class Queue:
             duration=0,
             resolution="",
         )
+        if previous:
+            # Link immutable files at enqueue time. Deleting the older task later
+            # cannot break a queued job, and manual edits never leak into it.
+            old = self.root / previous["id"]
+            parts = ["source.mkv", "poster.jpg"]
+            job["title"] = previous["title"]
+            job["reused"] = ["download"]
+            if previous["model"] == job["model"] and (old / "recognition.srt").is_file():
+                job["reused"].extend(["extract", "transcribe"])
+                parts.append("recognition.srt")
+                if job["language"] != "ja":
+                    parts.extend(path.name for path in old.glob("zh-*.json"))
+            try:
+                for name in parts:
+                    if name != "poster.jpg" or (old / name).is_file():
+                        (folder / name).hardlink_to(old / name)
+            except OSError as exc:
+                shutil.rmtree(folder)
+                raise HTTPException(409, "无法复用本地文件，请取消勾选后重新下载。") from exc
         self.jobs[jid] = job
         return self.enqueue(job)
 
@@ -136,7 +161,9 @@ class Queue:
         folder = self.root / job["id"]
         return {
             **job,
+            "active": job.get("active", {}) if job["status"] == "running" else {},
             "poster": (folder / "poster.jpg").is_file(),
+            "reusable": job["status"] in TERMINAL and (folder / "source.mkv").is_file(),
             "files": [f for f in FILES if (folder / f).is_file()],
             "editable": (folder / "lines.json").exists() and job["status"] in TERMINAL,
         }
@@ -252,6 +279,7 @@ async def render(jid: str, spec: Render):
         job,
         position=spec.position,
         size=spec.size,
+        encoding=spec.encoding,
         times={s: t for s, t in job["times"].items() if s not in ("style", "encode")},
     )
 

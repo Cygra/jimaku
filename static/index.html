@@ -38,6 +38,11 @@
             /></label>
             <button class="primary" id="submit"><span data-icon="plus"></span>创建任务</button>
           </div>
+          <label class="reuse" hidden
+            ><input type="checkbox" checked disabled id="reuse" name="reuse_from" /><span
+              id="reuse-tip"
+            ></span
+          ></label>
           <div class="options">
             <label
               >字幕语言<select name="language" id="language">
@@ -68,7 +73,15 @@
                 <option value="xl">特大</option>
               </select></label
             >
+            <label
+              >视频编码<select name="encoding" id="encoding">
+                <option value="fast">快速</option>
+                <option value="hardware">硬件编码</option>
+                <option value="quality">高画质</option>
+              </select></label
+            >
           </div>
+          <p class="profile" id="profile-info"></p>
           <p class="hint">
             <span data-icon="shield"></span
             ><span id="privacy">仅将日语字幕文本发送至 DeepSeek 翻译，音视频留在本机。</span>
