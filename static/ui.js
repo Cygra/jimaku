@@ -187,7 +187,7 @@ function preview() {
       ? "仅在本机转写，不调用翻译服务。"
       : health && !health.key
         ? "未配置密钥。日语转写将保留，可在配置后重试。"
-        : "仅将日语字幕文本发给 DeepSeek 翻译。成片默认留在本机。";
+        : "生成字幕时仅将日语文本发给 DeepSeek。成片默认留在本机。";
 }
 form.onchange = preview;
 form.onsubmit = async (e) => {
@@ -423,7 +423,8 @@ function coverPicker(form, endpoint, initial, change) {
 
 async function publicationEditor(j) {
   const endpoint = url(j) + "/bilibili";
-  const { configured, media, error } = await api(endpoint);
+  const info = await api(endpoint);
+  const { configured, media, error } = info;
   if (!modal.open || detail !== j.id) return;
   const draft = j.bilibili?.draft || {};
   const auto = ["queued", "running"].includes(j.status);
@@ -438,7 +439,16 @@ async function publicationEditor(j) {
       <div class="info"><span class="badge ${configured ? "done" : ""}">${configured ? "已配置凭证" : "未配置授权"}</span>${summary}</div>
       ${error ? `<div class="error">${html(error)}</div>` : ""}
       ${(media?.soft ?? (j.position === "soft")) ? '<p class="error">成片使用软字幕，平台转码后字幕可能丢失。建议先重新导出硬字幕。</p>' : ""}
-      <label>稿件标题<span class="input"><input name="title" maxlength="79" placeholder="${j.title.length > 79 ? "原视频标题过长，请缩短至 79 字以内" : "最多 79 字"}" value="${html(draft.title || (j.title.length <= 79 ? j.title : ""))}"></span></label>
+      <div class="writing-field">
+        <div class="writing-row">
+          <label for="bili-title">稿件标题</label>
+          <button type="button" class="plain" id="suggest-copy">DeepSeek 生成标题和标签</button>
+        </div>
+        <span class="input"><input id="bili-title" name="title" maxlength="79" placeholder="${j.title.length > 79 ? "原视频标题过长，请缩短至 79 字以内" : "最多 79 字"}" value="${html(draft.title || (j.title.length <= 79 ? j.title : ""))}"></span>
+        <div id="title-options" class="writing-options"></div>
+        <div class="sub">点击生成或翻译会将原视频文案发给 DeepSeek，消耗 API 余额。标题单选，标签可多选。</div>
+        <div id="suggest-status" role="status"></div>
+      </div>
       <div class="cover-picker">
         <div id="cover-preview"></div>
         <div>
@@ -461,7 +471,43 @@ async function publicationEditor(j) {
       <div id="source-link" class="sub">转载来源 · ${html(j.url)}</div>
       <label id="no-reprint" hidden><input type="checkbox" name="no_reprint" ${draft.no_reprint ? "checked" : ""}> 禁止他人转载</label>
       <label>视频标签<span class="input"><input name="tag" maxlength="199" placeholder="多个标签用逗号分隔" value="${html(draft.tag || "")}"></span></label>
-      <label>简介（选填）<textarea name="desc" rows="3" maxlength="249" placeholder="最多 249 字">${html(draft.desc || "")}</textarea></label>
+      <div id="tag-options" class="writing-options"></div>
+      <div class="writing-field">
+        <div class="writing-row">
+          <label for="bili-desc">简介（选填）</label>
+          <button type="button" class="plain" id="show-source" aria-expanded="false" aria-controls="source-panel">原视频简介</button>
+          <button type="button" class="plain" id="translate-desc">DeepSeek 翻译</button>
+          <button type="button" class="plain" id="show-template" aria-expanded="false" aria-controls="template-panel">前置模板</button>
+        </div>
+        <div id="source-panel" class="writing-panel" hidden>
+          <div class="writing-row">
+            <strong>YouTube 原文</strong>
+            <button type="button" class="plain" id="refetch-source">重新获取</button>
+            <button type="button" class="plain" id="use-source">使用原文</button>
+          </div>
+          <div class="writing-text" id="original-desc"></div>
+          <div id="translated-block" hidden>
+            <div class="writing-row">
+              <strong>中文译文</strong>
+              <button type="button" class="plain" id="use-translation">使用译文</button>
+            </div>
+            <div class="writing-text" id="translated-desc"></div>
+          </div>
+          <div id="source-status" role="status"></div>
+        </div>
+        <div id="template-panel" class="writing-panel" hidden>
+          <div class="writing-row">
+            <label><input id="include-template" type="checkbox"> 本次使用前置模板</label>
+            <button type="button" class="plain" id="load-template">载入默认</button>
+            <button type="button" class="plain" id="save-template">保存为默认</button>
+          </div>
+          <textarea name="desc_prefix" aria-label="前置模板内容" rows="2" maxlength="249" placeholder="填写固定说明，正文前会自动空一行"></textarea>
+          <div class="sub">默认模板仅保存在本机，自动用于新稿件。清空后保存可取消默认模板。</div>
+        </div>
+        <div id="prefix-preview" class="writing-text" hidden></div>
+        <textarea id="bili-desc" name="desc" rows="3" placeholder="填写正文，或从原视频简介中选择原文或译文">${html(draft.desc || "")}</textarea>
+        <div class="sub" id="desc-count" role="status"></div>
+      </div>
       <p class="sub">${configured ? "请确认有权发布此内容。投稿会将封面、成片和稿件信息发送至 B 站审核。" : "草稿和封面仅保存在本机。配置 B 站授权后可获取最新分区并投稿。"}</p>
       <div class="controls">
         <button id="back" type="button">返回</button>
@@ -473,6 +519,7 @@ async function publicationEditor(j) {
   const form = $("#bili-form"),
     fields = form.elements,
     send = $("#publish");
+  const descriptionPrefix = writingTools(form, endpoint, info, j.bilibili?.draft);
   fields.copyright.value = draft.copyright || 2;
   fields.copyright.onchange = () => {
     $("#source-link").hidden = fields.copyright.value !== "2";
@@ -507,6 +554,7 @@ async function publicationEditor(j) {
       tid: fields.tid.disabled ? draft.tid : Number(fields.tid.value) || null,
       tag: fields.tag.value,
       desc: fields.desc.value,
+      desc_prefix: descriptionPrefix(),
     };
     if (publish && (!data.title || !data.tid || !data.tag.trim()))
       return toast("请填写标题、标签并选择二级分区。");
@@ -669,7 +717,7 @@ $("#status").onclick = async () => {
     <li>DeepSeek 密钥<span>${health.key ? "已配置" : "未配置"}</span></li>
     <li>本机可用空间<span>${health.free} GB</span></li>
     <li>任务目录<span>项目下的 data/</span></li></ul>
-    <p class="sub">密钥保存在本机 .env 文件中，修改后在下次翻译时生效。使用「日语原文」可跳过翻译。每次只运行一个任务，关闭此页面不影响后台处理。</p>`,
+    <p class="sub">密钥保存在本机 .env 文件中，修改后在下次调用时生效。选择「日语原文」会跳过字幕翻译。投稿时可单独使用 DeepSeek 生成备选文案或翻译简介。</p>`,
   );
 };
 async function refresh() {

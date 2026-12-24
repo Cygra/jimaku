@@ -30,6 +30,12 @@ Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频
 
 标题、标签总长、简介分别最多 79、199、249 字。多个标签用英文逗号连接。转载使用 `copyright=2` 并填入规范化的 YouTube 来源网址，原创使用 `copyright=1`，可选择 `no_reprint`。未传话题或活动参数。
 
+### 投稿文案
+
+- 下载视频时，yt-dlp 同时输出原始标题和简介。后端仅将这两项写入任务目录的 `source-info.json`，复用源片时也复用该文件。旧任务可单独补抓元数据。重新获取失败不会清空旧缓存。
+- 点击生成时将原视频标题和简介发给 DeepSeek，点击翻译时仅发送原简介。没有简介时可根据原标题生成备选。这两项功能使用 `DEEPSEEK_API_KEY`，独立于 B 站授权。结果缓存在任务的 `writing.json` 中，原文发生变化后不再展示旧结果。生成结果只用于选择，保存或投稿以表单为准。
+- 默认前置模板存放在 `data/bilibili-template.txt`。工作台为新稿件预填默认模板，保存草稿或安排投稿时将本次模板内容作为 `desc_prefix` 单独保存。向 B 站提交时才把非空模板和正文用一个空行连接成 `desc`，合计不得超过 249 字。修改默认模板不影响旧草稿或已安排的投稿。
+
 ### 封面选择
 
 - 新任务和没有封面字段的旧草稿默认使用 YouTube 高清封面。打开投稿表单时，后端用任务的视频 ID 依次尝试 `i.ytimg.com` 上的 `maxresdefault.jpg` 和 `hq720.jpg`。取得合格原图后缓存在任务目录，供预览和投稿复用。任务列表的 `poster.jpg` 只用于本地预览。
@@ -49,6 +55,10 @@ Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频
 | 操作 | 本地接口 | 行为 |
 | --- | --- | --- |
 | 查看准备情况 | GET `{job}` | 返回配置标志及成片检查结果，不访问平台 |
+| 获取原始文案 | POST `{job}/source` | 优先使用本机缓存，附加 `?refresh=true` 可重新获取 |
+| 生成标题和标签 | POST `{job}/deepseek/suggest` | 返回 `titles` 和 `tags` 备选列表，不写入草稿 |
+| 翻译原简介 | POST `{job}/deepseek/translate` | 返回完整译文 `translation`，无简介时不调用 DeepSeek |
+| 保存默认模板 | POST `/api/bilibili/template` | 正文为 `{"text":"固定说明"}`，空串清除默认模板 |
 | 获取原图 | POST `{job}/cover/youtube` | 优先复用本机缓存，返回 `{"cover":"youtube"}` |
 | 上传图片到本机 | POST `{job}/cover/custom` | 正文为原始图片字节，返回 `cover` 标识，仅在本任务内有效 |
 | 预览封面 | GET `{job}/cover/{key}` | `key` 使用上述接口返回的 `cover` 值，只读本机文件 |
@@ -61,7 +71,7 @@ Jimaku 采用[开放平台](https://openhome.bilibili.com/doc)的服务端视频
 保存草稿和发起投稿均需传入当次的稿件字段。自定义图片需传入本机返回的 `cover` 标识，省略时默认选用 YouTube 原图。分区 ID 应以当前接口返回为准。
 
 ```json
-{"title":"示例标题","tag":"日语,字幕","tid":21,"desc":"","copyright":2,"no_reprint":false,"cover":"youtube"}
+{"title":"示例标题","tag":"日语,字幕","tid":21,"desc_prefix":"固定说明","desc":"正文","copyright":2,"no_reprint":false,"cover":"youtube"}
 ```
 
 成片路径和转载来源均由本机服务从任务读取。提交接口不会从客户端接收文件路径、平台令牌或目标地址。导出任务的 `status` 与稿件的 `bilibili.state` 相互独立。请根据后者的 `submitted`、`failed`、`unknown` 判断结果。

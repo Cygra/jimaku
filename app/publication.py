@@ -7,7 +7,7 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import covers
+from . import config, covers, pipeline, translate, writing
 from .bilibili import BiliError, Client, Credentials, Draft, Rejected, plan
 
 router = APIRouter()
@@ -101,7 +101,14 @@ async def inspect_export(request: Request, jid: str):
     """Offline even when configured. No implicit contact with Bilibili."""
     q = request.app.state.queue
     job = q.get(jid)
-    result = {"configured": bool(q.publisher.credentials)}
+    folder = q.root / jid
+    source = pipeline.cached_source(folder)
+    result = {
+        "configured": bool(q.publisher.credentials),
+        "template": writing.load_template(q.root),
+        "source": source,
+        "writing": writing.cached(folder, source or {"title": job["title"], "description": ""}),
+    }
     if job["status"] == "done":
         try:
             result["media"] = await plan(q.root / jid / "final.mp4")
@@ -123,6 +130,56 @@ def editable(job):
     ensure_idle(job)
     if state(job) in {"armed", "submitted", "unknown"}:
         raise HTTPException(409, "该任务已安排投稿或已提交，请刷新查看状态。")
+
+
+@router.post("/api/bilibili/template")
+async def save_template(request: Request, template: writing.Template):
+    root = request.app.state.queue.root
+    translate.save(root / writing.TEMPLATE, template.text)
+    return template
+
+
+async def original(q, jid, *, refresh=False):
+    job = q.get(jid)
+    editable(job)
+    try:
+        return await pipeline.source_info(q.root / jid, job["url"], refresh=refresh)
+    except (pipeline.CommandError, OSError, ValueError):
+        raise HTTPException(502, "未能读取 YouTube 原简介，请稍后重试或手动填写。") from None
+
+
+@router.post("/api/jobs/{jid}/bilibili/source")
+async def source(request: Request, jid: str, refresh: bool = False):
+    return await original(request.app.state.queue, jid, refresh=refresh)
+
+
+@router.post("/api/jobs/{jid}/bilibili/deepseek/{action}")
+async def write_copy(request: Request, jid: str, action: Literal["suggest", "translate"]):
+    q = request.app.state.queue
+    job = q.get(jid)
+    editable(job)
+    if not config.key():
+        raise HTTPException(409, "请在项目 .env 中设置 DEEPSEEK_API_KEY 后重试。")
+    try:
+        info = await original(q, jid)
+    except HTTPException as exc:
+        if exc.status_code != 502 or action != "suggest" or not job["title"]:
+            raise
+        info = {"title": job["title"], "description": ""}
+    if action == "translate" and not info["description"]:
+        raise HTTPException(422, "原视频没有简介，无需翻译。")
+    editable(q.get(jid))
+    try:
+        result = await writing.generate(action, info)
+    except translate.DeepSeekError as exc:
+        raise HTTPException(502, str(exc)) from None
+    folder = q.root / jid
+    editable(q.get(jid))
+    current = pipeline.cached_source(folder)
+    if current is not None and current != info:
+        raise HTTPException(409, "原视频信息已更新，请重新生成。")
+    writing.remember(folder, info, result)
+    return {"source": current, **result}
 
 
 @router.post("/api/jobs/{jid}/bilibili/cover/youtube")

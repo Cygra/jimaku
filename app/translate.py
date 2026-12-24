@@ -1,4 +1,4 @@
-"""Only Japanese text and local cue numbers go to DeepSeek."""
+"""DeepSeek JSON requests and batched subtitle translation."""
 
 import asyncio
 import hashlib
@@ -32,40 +32,47 @@ def checked(data, lines):
     return {k: clean(v) for k, v in data.items()}
 
 
-async def batch(client, lines):
+class DeepSeekError(RuntimeError):
+    """A service error safe to show without exposing request or response data."""
+
+
+async def json_completion(client, prompt, data, *, temperature=0.2, max_tokens=4096):
     secret = config.key()
     if not secret:
-        raise RuntimeError("请在项目 .env 中设置 DEEPSEEK_API_KEY，再点重试。已保存日语转写。")
+        raise DeepSeekError("请在项目 .env 中设置 DEEPSEEK_API_KEY 后重试。")
+    response = await client.post(
+        "https://api.deepseek.com/chat/completions",
+        headers={"Authorization": "Bearer " + secret},
+        json={
+            "model": MODEL,
+            "thinking": {"type": "disabled"},
+            "response_format": {"type": "json_object"},
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+            ],
+        },
+    )
+    code = response.status_code
+    if code == 401:
+        raise DeepSeekError("DeepSeek 密钥无效，请更新 .env 后重试。")
+    if code == 402:
+        raise DeepSeekError("DeepSeek 余额不足，请充值后重试。")
+    if 400 <= code < 500 and code not in (408, 429):
+        raise DeepSeekError(f"DeepSeek 请求失败（HTTP {code}），请检查 API 配置。")
+    response.raise_for_status()
+    choice = response.json()["choices"][0]
+    if not isinstance(choice, dict) or choice.get("finish_reason") == "length":
+        raise ValueError("DeepSeek 输出不完整")
+    return json.loads(choice["message"]["content"])
+
+
+async def batch(client, lines):
     for attempt in range(3):
         try:
-            response = await client.post(
-                "https://api.deepseek.com/chat/completions",
-                headers={"Authorization": "Bearer " + secret},
-                json={
-                    "model": MODEL,
-                    "thinking": {"type": "disabled"},
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.2,
-                    "max_tokens": 4096,
-                    "messages": [
-                        {"role": "system", "content": PROMPT},
-                        {
-                            "role": "user",
-                            "content": json.dumps(lines, ensure_ascii=False),
-                        },
-                    ],
-                },
-            )
-            code = response.status_code
-            if code == 401:
-                raise RuntimeError("DeepSeek 密钥无效，请更新 .env 后重试。")
-            if code == 402:
-                raise RuntimeError("DeepSeek 余额不足，请充值后重试。")
-            if 400 <= code < 500 and code not in (408, 429):
-                raise RuntimeError(f"DeepSeek 请求失败（HTTP {code}），请检查 API 配置。")
-            response.raise_for_status()
-            message = response.json()["choices"][0]["message"]
-            return checked(json.loads(message["content"]), lines)
+            return checked(await json_completion(client, PROMPT, lines), lines)
         except (ValueError, TypeError, KeyError, IndexError, httpx.HTTPError) as e:
             if attempt == 2:
                 if isinstance(e, httpx.HTTPError):

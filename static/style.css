@@ -969,6 +969,7 @@ video {
   margin-top: 3px;
 }
 #bili-form > label:not([hidden]),
+#bili-form .writing-field,
 #bili-form .edit-style,
 #bili-form > p {
   display: block;
@@ -997,6 +998,80 @@ video {
 }
 #bili-form #back {
   margin-right: auto;
+}
+.writing-row,
+.writing-options {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+}
+.writing-row > :first-child {
+  margin-right: auto;
+}
+.writing-row .plain {
+  color: var(--accent);
+  font-size: 13px;
+  padding: 2px 0;
+}
+.writing-row .plain[aria-expanded="true"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.writing-options {
+  gap: 6px;
+}
+.writing-options:not(:empty),
+.writing-field .sub,
+.writing-field [role="status"]:not(:empty) {
+  margin-top: 6px;
+}
+.writing-options button {
+  padding: 5px 10px;
+  font-size: 13px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--soft);
+}
+#title-options button {
+  justify-content: flex-start;
+  width: 100%;
+}
+.writing-options button[aria-pressed="true"] {
+  color: var(--green);
+  border-color: #a0d9c7;
+  background: #effaf6;
+}
+.writing-panel,
+#prefix-preview {
+  margin-top: 9px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--ground);
+}
+.writing-text {
+  margin-top: 6px;
+  max-height: 170px;
+  overflow: auto;
+  white-space: pre-wrap;
+  color: var(--fg);
+}
+#translated-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+#include-template {
+  accent-color: var(--green);
+  vertical-align: middle;
+}
+#desc-count {
+  text-align: right;
+}
+#desc-count.danger {
+  color: var(--warning);
 }
 .cover-picker {
   display: grid;
@@ -1047,6 +1122,7 @@ video {
     padding-block: 12px;
   }
   #bili-form > label:not([hidden]),
+  #bili-form .writing-field,
   #bili-form .edit-style,
   #bili-form .cover-picker,
   #bili-form > p,

@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
-from .config import MODELS, PATH
+from .config import MODELS, PATH, youtube_url
 from .progress import Progress
 from .subtitles import Cue, append_cue, layout, parse_srt, srt, vtt
 from .translate import BATCH_SIZE, save, translate, translation_client
@@ -17,6 +17,60 @@ from .translate import BATCH_SIZE, save, translate, translation_client
 
 class CommandError(RuntimeError):
     pass
+
+
+SOURCE_PRINT = "SOURCE %(.{title,description})j"
+SOURCE_FILE = "source-info.json"
+
+
+def parse_source(text):
+    data = json.loads(text)
+    if not isinstance(data, dict) or not isinstance(data.get("title"), str):
+        raise ValueError("缺少视频标题")
+    description = data.get("description") or ""
+    if not isinstance(description, str):
+        raise ValueError("视频简介格式无效")
+    return {"title": data["title"].strip(), "description": description.strip()}
+
+
+def cached_source(folder):
+    try:
+        return parse_source((folder / SOURCE_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+async def source_info(folder, url, *, refresh=False):
+    """Older jobs can fetch metadata without downloading media a second time."""
+    if not refresh and (info := cached_source(folder)):
+        return info
+    async with asyncio.timeout(45):
+        output = await run(
+            folder,
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--ignore-config",
+            "--no-playlist",
+            "--skip-download",
+            "--ignore-no-formats-error",
+            "--no-warnings",
+            "--socket-timeout",
+            "12",
+            "--retries",
+            "1",
+            "--extractor-retries",
+            "1",
+            "--print",
+            SOURCE_PRINT,
+            youtube_url(url),
+        )
+    for line in output.splitlines():
+        if line.startswith("SOURCE "):
+            info = parse_source(line[7:])
+            save(folder / SOURCE_FILE, json.dumps(info, ensure_ascii=False))
+            return info
+    raise ValueError("未取得视频信息")
 
 
 async def run(folder, *args, line=None):
@@ -117,8 +171,13 @@ async def download(folder, job, update, progress, ready):
     tmp.mkdir(exist_ok=True)
 
     def handle(line):
-        if line.startswith("TITLE "):
-            update(title=json.loads(line[6:]))
+        if line.startswith("SOURCE "):
+            try:
+                info = parse_source(line[7:])
+            except ValueError:
+                return  # Metadata can be recovered later without interrupting the video.
+            update(title=info["title"])
+            save(folder / SOURCE_FILE, json.dumps(info, ensure_ascii=False))
         if m := re.fullmatch(r'DL (\S+) (\S+) "([^"]+)"\s+([\d.]+)%', line):
             codec, state, name, percent = m.groups()
             audio = codec == "none"
@@ -158,7 +217,7 @@ async def download(folder, job, update, progress, ready):
         "--progress-template",
         "download:DL %(info.vcodec)s %(progress.status)s %(progress.filename)j %(progress._percent_str)s",
         "--print",
-        "before_dl:TITLE %(title)j",
+        "before_dl:" + SOURCE_PRINT,
         "--socket-timeout",
         "20",
         "--retries",

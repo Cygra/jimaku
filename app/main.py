@@ -14,7 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import publication
 from .config import DATA, MODELS, PATH, ROOT, JobSpec, Render, key
-from .pipeline import pipeline
+from .pipeline import SOURCE_FILE, pipeline
 from .subtitles import clean
 from .translate import save
 
@@ -97,7 +97,8 @@ class Queue:
             # Link immutable files at enqueue time. Deleting the older task later
             # cannot break a queued job, and manual edits never leak into it.
             old = self.root / previous["id"]
-            parts = ["source.mkv", "poster.jpg"]
+            parts = ["source.mkv"]
+            parts.extend(name for name in ("poster.jpg", SOURCE_FILE) if (old / name).is_file())
             job["title"] = previous["title"]
             job["reused"] = ["download"]
             if previous["model"] == job["model"] and (old / "recognition.srt").is_file():
@@ -107,8 +108,7 @@ class Queue:
                     parts.extend(path.name for path in old.glob("zh-*.json"))
             try:
                 for name in parts:
-                    if name != "poster.jpg" or (old / name).is_file():
-                        (folder / name).hardlink_to(old / name)
+                    (folder / name).hardlink_to(old / name)
             except OSError as exc:
                 shutil.rmtree(folder)
                 raise HTTPException(409, "无法复用本地文件，请取消勾选后重新下载。") from exc

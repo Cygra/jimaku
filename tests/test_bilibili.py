@@ -456,7 +456,9 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         png = picture("PNG")
         key = (await self.api.post(endpoint, content=png)).json()["cover"]
         self.assertEqual((await self.publish()).status_code, 409)
-        self.assertEqual((await self.publish("after_export", cover=key)).status_code, 202)
+        response = await self.publish("after_export", cover=key, desc_prefix="说明", desc="译文")
+        self.assertEqual(response.status_code, 202)
+        await self.api.post("/api/bilibili/template", json={"text": "新默认模板"})
         self.assertEqual((await self.api.post(endpoint, content=self.original)).status_code, 409)
         self.assertFalse(self.requests)
 
@@ -479,6 +481,9 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.thumbnails)
             self.assertIn(png, self.requests[1].content)
             self.assertEqual(self.requests[3].content, b"new")
+            submitted = json.loads(self.requests[4].content)
+            self.assertEqual(submitted["desc"], "说明\n\n译文")
+            self.assertNotIn("desc_prefix", submitted)
             self.queue.enqueue(self.job)
             await asyncio.wait_for(self.queue.todo.join(), timeout=3)
             self.assertEqual(len(self.requests), 5)

@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import httpx
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .config import ROOT
 from .covers import Cover, CoverKey
@@ -24,6 +24,7 @@ UPLOAD = "https://openupos.bilivideo.com/video/v2/"
 SMALL_LIMIT = 100 * 1024**2
 PART_SIZE = 10 * 1024**2
 MAX_SIZE = 4 * 1024**3
+DESC_LIMIT = 249
 
 # httpx logs the full URL at INFO, including the platform's query-string credentials.
 logging.getLogger("httpx").addFilter(lambda record: "upload_token=" not in record.getMessage())
@@ -75,7 +76,8 @@ class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     title: str = Field(default="", max_length=79)
     tag: str = Field(default="", max_length=199)
-    desc: str = Field(default="", max_length=249)
+    desc: str = Field(default="", max_length=DESC_LIMIT)
+    desc_prefix: str = Field(default="", max_length=DESC_LIMIT)
     tid: int | None = Field(default=None, gt=0)
     copyright: int = Field(default=2, ge=1, le=2)
     no_reprint: bool = False
@@ -89,6 +91,16 @@ class Draft(BaseModel):
             return ",".join(t for t in tags if t)
         return value
 
+    @property
+    def description(self):
+        return "\n\n".join(part for part in (self.desc_prefix, self.desc) if part)
+
+    @model_validator(mode="after")
+    def check_description(self):
+        if len(self.description) > DESC_LIMIT:
+            raise ValueError("前置模板和简介合计不能超过 249 字。")
+        return self
+
     def payload(self, job):
         title = self.title or job["title"].strip()
         if not title or len(title) >= 80:
@@ -96,8 +108,8 @@ class Draft(BaseModel):
         if not self.tag or not self.tid:
             raise BiliError("请填写标签并选择二级分区。")
         data = {"title": title, "tag": self.tag, "tid": self.tid, "copyright": self.copyright}
-        if self.desc:
-            data["desc"] = self.desc
+        if self.description:
+            data["desc"] = self.description
         if self.copyright == 2:
             data["source"] = job["url"]
         else:
