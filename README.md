@@ -6,57 +6,87 @@
 
 ## 操作截图
 
-**工作台**　粘贴链接，在输入框下方选择语言和转写模型。点「字幕设置」预览排版，调整字幕位置、字号和视频编码。
+粘贴 YouTube 链接，选好字幕语言和转写模型，点「创建任务」。工作台横向展示最近 12 个任务，可以直接播放成片或查看处理进度。
 
-![Jimaku 工作台和创建入口，演示空任务库](docs/screenshots/workspace.jpg)
+![Jimaku 工作台，最近任务中有三条已完成的视频和一条正在导出的海鲜丼视频](docs/screenshots/workspace.jpg)
 
-**任务库**　首页横向浏览最近 12 次任务。点「查看全部」打开[任务库](http://127.0.0.1:8765/#library)，可以切换列表和封面视图。按 `/` 搜索标题或链接。选「需关注」查看失败、已取消或待确认的任务。顶部「我的合集」可以管理 B 站稿件。
-
-<details>
-<summary><strong>字幕设置与预览</strong></summary>
-
-![字幕设置面板可预览中日双语字幕和独立底栏](docs/screenshots/subtitle-settings.jpg)
-
-</details>
-
-以下为早期版本的操作示例。新版详情中的「处理进度」可展开查看各步骤，用「校对与重新导出」进入视频与字幕分栏的编辑器。
+以下截图来自当前版 Jimaku，使用演示任务和 AI 生成的示例封面。播放器展示 Jimaku 在本机导出的双语样片。B 站账号、稿件、审核状态和 DeepSeek 建议均为模拟数据，未实际投稿。
 
 <details>
-<summary><strong>02–04 · 查看进度、校对字幕与导出成片</strong></summary>
+<summary><strong>创建任务 · 窄屏布局与字幕预览</strong></summary>
 
-**02 · 查看进度**　点任务标题，查看已复用的步骤和当前导出进度。
+再次粘贴同一链接时，可以复用本地源片和原始字幕。打开「字幕设置」查看中日双语的排版效果，再调整字幕位置、字号和视频编码。
 
 <p align="center">
-  <img src="docs/screenshots/02-progress.jpg" width="560" alt="任务详情显示源片和转写已复用，成片导出进度为 32%">
+  <img src="docs/screenshots/01-create.jpg" width="35%" alt="窄屏工作台，粘贴同一链接后提示可以复用源片和原始字幕">
+  <img src="docs/screenshots/subtitle-settings.jpg" width="59%" alt="字幕设置，预览独立底栏中的中文和日文，选择大号字幕和快速编码">
 </p>
-
-点时间跳到对应画面，改好译文后点「保存并重新导出」。对照图 03 的第一句中文和图 04 的字幕底栏，就能看到校对结果。
-
-| 03 · 逐句校对中日双语字幕 | 04 · 预览成片，下载 MP4 和字幕 |
-| --- | --- |
-| ![校对页上方播放视频，下方按时间排列日文和中文编辑框](docs/screenshots/03-proofread.jpg) | ![导出完成后，视频下方的独立底栏显示校对后的第一句译文](docs/screenshots/04-export.jpg) |
 
 </details>
 
 <details>
-<summary><strong>05–08 · 保存 B 站草稿、选择投稿方式与查询审核状态</strong></summary>
+<summary><strong>任务库 · 搜索、筛选与处理进度</strong></summary>
 
-**05 · 保存本地草稿**　从任务详情打开「B 站投稿」，查看成片大小和上传方式。未授权时也能选择封面、填写标题、标签和简介。图 05–07 为加入封面和文案工具前的界面。
+点「查看全部」打开[任务库](http://127.0.0.1:8765/#library)，在列表和封面视图之间切换。按 `/` 搜索标题或链接，选「需关注」查看失败、已取消或待确认的任务。
+
+![任务库列表，显示转写模型、字幕语言、完成耗时和导出进度](docs/screenshots/library.jpg)
+
+点标题或「…」打开任务详情。下图中的任务复用了源片和日语转写结果，成片已导出 64%，此时就能下载字幕。
 
 <p align="center">
-  <img src="docs/screenshots/05-draft.jpg" width="560" alt="未配置授权时可保存本地草稿，上传并投稿按钮处于禁用状态">
+  <img src="docs/screenshots/02-progress.jpg" width="600" alt="处理进度，下载、提取音频和日语转写已复用，正在导出成片">
 </p>
 
-**图 06–08 使用本地模拟接口，未向 B 站上传视频。** 配置授权后，下面两种投稿方式选一种即可。
+</details>
 
-| 06 · 处理中，安排导出后自动投稿 | 07 · 已完成，确认成片后一键投稿 |
-| --- | --- |
-| ![模拟分区选择和导出后自动投稿按钮](docs/screenshots/06-auto-submit-demo.jpg) | ![模拟选择二级分区后点击上传并投稿](docs/screenshots/07-submit-demo.jpg) |
+<details>
+<summary><strong>校对与导出 · 对照视频逐句修改，预览成片</strong></summary>
 
-**08 · 查询审核状态**　任务顶部的「已完成」表示本机导出成功。稿件提交后，在下方的哔哩哔哩栏查询审核进度。
+在任务详情中点「校对与重新导出」。左侧播放视频，右侧逐句对照日文和中文。点时间戳跳到对应画面，改好译文后点「保存并重新导出」。
+
+![双语校对编辑器，左侧播放湘南海岸样片，右侧显示对应的时间戳、日文和中文](docs/screenshots/03-proofread.jpg)
+
+重新打开任务详情即可检查字幕效果，下载 MP4、SRT 或 ASS 文件。样片使用独立底栏，字幕不会遮挡原画面。
 
 <p align="center">
-  <img src="docs/screenshots/08-review-demo.jpg" width="560" alt="任务详情底部显示本地模拟稿件和审核中状态">
+  <img src="docs/screenshots/04-export.jpg" width="720" alt="成片预览，画面下方的独立底栏显示中日双语字幕，播放器下方可下载成片和字幕">
+</p>
+
+</details>
+
+<details>
+<summary><strong>B 站投稿 · 文案、封面与本地草稿</strong></summary>
+
+从任务详情打开「B 站投稿」。未登录时也可以选择封面、准备标题和标签、填写简介并保存本地草稿。点备选标题即可替换，标签可以多选。
+
+<p align="center">
+  <img src="docs/screenshots/05-draft.jpg" width="620" alt="未登录 B 站时的投稿表单，展示备选标题、视频封面、标签和保存本地草稿按钮">
+</p>
+
+</details>
+
+<details>
+<summary><strong>B 站投稿 · 推荐合集、预检与审核状态</strong></summary>
+
+个人账号扫码登录后，可以在导出时安排自动投稿，也可以等成片完成后先点「仅预检」。点「DeepSeek 推荐合集」查看匹配理由，点「采用」才会选中对应的合集和小节。
+
+| 导出中 · 安排本次导出后自动投稿 | 已完成 · 选择推荐合集并预检 |
+| --- | --- |
+| ![演示账号为海鲜丼视频选择分区和合集，底部可安排导出后自动投稿](docs/screenshots/06-auto-submit-demo.jpg) | ![湘南散步视频的两条合集建议，已选中日本散步日记的关东小节，下方可仅预检或上传并投稿](docs/screenshots/07-submit-demo.jpg) |
+
+任务的「已完成」表示本机导出成功。稿件提交后，在任务详情中点「查询审核状态」查看 B 站的处理结果。
+
+![任务详情中的模拟稿件显示已提交，查询结果为审核中](docs/screenshots/08-review-demo.jpg)
+
+</details>
+
+<details>
+<summary><strong>我的合集 · 查看小节、调整稿件顺序</strong></summary>
+
+点顶部「我的合集」选择合集和小节。用上下箭头或「倒序」预览新顺序，点「保存排序」才会同步到 B 站。详见[合集管理](docs/bilibili.md#合集管理)。
+
+<p align="center">
+  <img src="docs/screenshots/seasons.jpg" width="660" alt="我的合集，将湘南散步视频移到小节首位，页面提示正在预览新顺序">
 </p>
 
 </details>
