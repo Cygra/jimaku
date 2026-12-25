@@ -4,57 +4,60 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Jimaku · 字幕工作台</title>
+    <meta name="theme-color" content="#0a0b0e" />
+    <link rel="preload" as="image" href="/shonan.webp" />
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/studio.css" />
     <script defer src="/writing.js"></script>
     <script defer src="/proofread.js"></script>
+    <script defer src="/seasons.js"></script>
+    <script defer src="/biliup.js"></script>
     <script defer src="/ui.js"></script>
+    <script defer src="/workspace.js"></script>
   </head>
   <body>
-    <header>
+    <header id="header">
       <div class="wrap bar">
-        <a class="brand" href="/"><img width="36" height="36" src="/mark.svg" alt="" />Jimaku</a>
-        <span class="division"></span><span class="brand-info">字幕工作台</span>
-        <button class="plain system" id="status">
-          <i></i><span>连接中</span><span data-icon="gear"></span>
-        </button>
+        <a class="brand" href="#home" aria-label="Jimaku 工作台"><img width="34" height="34" src="/mark.svg" alt="">Jimaku</a>
+        <nav aria-label="主导航">
+          <a href="#home" aria-current="page">工作台</a>
+          <a href="#library">任务库</a>
+          <button type="button" class="plain" id="seasons-button">我的合集</button>
+        </nav>
+        <div class="utilities">
+          <button class="plain icon-button" id="find" aria-label="搜索任务" title="搜索任务  /" data-icon="search"></button>
+          <button class="plain system" id="status" aria-label="本机环境" title="本机环境">
+            <i></i><span>连接中</span><span data-icon="gear"></span>
+          </button>
+          <button id="bili-account-button" aria-label="B 站账号"><span data-icon="tv"></span><span>B 站账号</span></button>
+        </div>
       </div>
     </header>
-    <main class="wrap">
-      <section class="panel create">
-        <form id="job-form">
-          <h1>新建字幕任务</h1>
-          <div class="row source">
-            <label class="input"
-              ><span data-icon="link"></span
-              ><input
-                type="text"
-                inputmode="url"
-                autocomplete="off"
-                required
-                id="url"
-                name="url"
-                aria-label="YouTube 视频链接"
-                maxlength="2048"
-                placeholder="粘贴 YouTube 视频链接"
-            /></label>
-            <button class="primary" id="submit"><span data-icon="plus"></span>创建任务</button>
-          </div>
-          <label class="reuse" hidden
-            ><input type="checkbox" checked disabled id="reuse" name="reuse_from" /><span
-              id="reuse-tip"
-            ></span
-          ></label>
-          <div class="options">
-            <label
-              >字幕语言<select name="language" id="language">
+    <main>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="art" aria-hidden="true"></div>
+        <div class="wrap hero-content">
+          <form id="job-form">
+            <h1 id="hero-title">字幕工作台</h1>
+            <div class="source">
+              <label>
+                <span data-icon="link"></span>
+                <input type="text" inputmode="url" autocomplete="off" required id="url" name="url"
+                  aria-label="YouTube 视频链接" aria-describedby="privacy" maxlength="2048" placeholder="粘贴 YouTube 视频链接">
+              </label>
+              <button class="primary" id="submit"><span data-icon="plus"></span>创建任务</button>
+            </div>
+            <div class="quick-options">
+              <label title="字幕语言"><span data-icon="language"></span><span id="language-name">中日双语</span><span data-icon="down"></span>
+                <select aria-label="字幕语言" name="language" id="language">
                 <option value="dual">中日双语</option>
                 <option value="zh">简体中文</option>
                 <option value="ja">日语原文</option>
-              </select></label
-            >
-            <label
-              >转写模型<select name="model" id="model" aria-describedby="privacy">
+              </select>
+              </label>
+              <label title="转写模型"><span data-icon="wave"></span><span id="model-name">豆包文件 2.0</span><span data-icon="down"></span>
+                <select aria-label="转写模型" name="model" id="model" aria-describedby="privacy">
                 <optgroup label="火山引擎 · 豆包 2.0">
                   <option value="doubao-tos" selected>豆包 · 文件 TOS</option>
                   <option value="doubao">豆包 · 流式</option>
@@ -64,71 +67,90 @@
                   <option value="small">Whisper Small</option>
                   <option value="turbo">Whisper Turbo</option>
                 </optgroup>
-              </select></label
-            >
-            <label
-              >字幕位置<select name="position" id="position">
+              </select>
+              </label>
+              <button id="open-options" class="plain" type="button" aria-haspopup="dialog">
+                <span data-icon="tune"></span>字幕设置
+              </button>
+            </div>
+            <div class="disclosure">
+              <label class="reuse" hidden><input type="checkbox" checked disabled id="reuse" name="reuse_from"><span id="reuse-tip"></span></label>
+              <p class="hint"><span data-icon="shield"></span><span id="privacy" aria-live="polite"></span></p>
+            </div>
+            <dialog id="options" aria-labelledby="options-title">
+              <div class="dialog-title">
+                <h2 id="options-title">字幕设置</h2>
+                <button type="button" class="plain icon-button" id="close-options" data-icon="close" aria-label="关闭"></button>
+              </div>
+              <div class="option-content">
+                <figure>
+                  <div id="preview" class="band large dual">
+                    <div class="landscape"></div>
+                    <span class="legend">样式预览</span>
+                    <div class="caption"><b>今天的晚霞真美。</b><span lang="ja">今日の夕焼けはきれいですね。</span></div>
+                  </div>
+                  <figcaption id="example"></figcaption>
+                </figure>
+                <div class="settings">
+                  <label>字幕位置<select aria-label="字幕位置" name="position" id="position">
                 <option value="band">独立底栏</option>
                 <option value="bottom">画面底部</option>
                 <option value="top">画面顶部</option>
                 <option value="soft">可关闭软字幕</option>
-              </select></label
-            >
-            <label
-              >字号<select name="size" id="size">
+              </select></label>
+                  <label>字号<select aria-label="字号" name="size" id="size">
                 <option value="normal">标准</option>
                 <option value="large" selected>大号</option>
                 <option value="xl">特大</option>
-              </select></label
-            >
-            <label
-              >视频编码<select name="encoding" id="encoding">
+              </select></label>
+                  <label>视频编码<select aria-label="视频编码" name="encoding" id="encoding">
                 <option value="fast">快速</option>
                 <option value="hardware">硬件编码</option>
                 <option value="quality">高画质</option>
-              </select></label
-            >
-          </div>
-          <p class="profile" id="profile-info"></p>
-          <p class="hint">
-            <span data-icon="shield"></span
-            ><span id="privacy" aria-live="polite">豆包文件版将音轨暂存至火山 TOS，转写后删除。日语文本交给 DeepSeek 翻译。</span>
-          </p>
-        </form>
-        <figure>
-          <div id="preview" class="band large dual">
-            <div class="landscape"></div>
-            <span class="legend">样式预览</span>
-            <div class="caption">
-              <b>今天的晚霞真美。</b><span lang="ja">今日の夕焼けはきれいですね。</span>
+              </select></label>
+                </div>
+                <p class="profile" id="profile-info"></p>
+                <div class="controls">
+                  <button type="button" class="plain" id="reset-options">恢复默认</button>
+                  <button type="button" class="primary" id="apply-options">完成</button>
+                </div>
+              </div>
+            </dialog>
+          </form>
+        </div>
+      </section>
+      <section class="wrap collection" aria-labelledby="shelf-title">
+        <div class="section-title">
+          <h2 id="shelf-title"><span>最近任务</span> <small id="count"></small></h2>
+          <div class="shelf-tools">
+            <a href="#library">查看全部<span data-icon="right"></span></a>
+            <div id="rail-buttons" hidden>
+              <button class="icon-button" data-scroll="-1" aria-label="上一页" data-icon="left"></button>
+              <button class="icon-button" data-scroll="1" aria-label="下一页" data-icon="right"></button>
             </div>
           </div>
-          <figcaption id="example">独立底栏保留原画面，不遮挡视频内容</figcaption>
-        </figure>
-      </section>
-
-      <div class="section-title">
-        <h2>任务列表 <small id="count">0</small></h2>
-        <label class="input search"
-          ><span data-icon="search"></span
-          ><input type="search" id="search" aria-label="搜索任务" placeholder="搜索标题或链接"
-        /></label>
-      </div>
-      <section class="panel tasks">
+          <div class="library-tools">
+            <label class="input search"><span data-icon="search"></span><input type="search" id="search" aria-label="搜索任务" placeholder="搜索标题或链接"></label>
+            <div class="switch" role="group" aria-label="视图">
+              <button class="plain" data-layout="grid" data-icon="grid" title="封面视图" aria-label="封面视图"></button>
+              <button class="plain" data-layout="list" data-icon="rows" title="列表视图" aria-label="列表视图"></button>
+            </div>
+          </div>
+        </div>
         <nav id="tabs" aria-label="筛选任务">
-          <button class="plain chosen" data-filter="all">全部</button>
+          <button class="plain chosen" data-filter="all" aria-pressed="true">全部</button>
           <button class="plain" data-filter="working">进行中</button>
           <button class="plain" data-filter="done">已完成</button>
-          <button class="plain" data-filter="attention">失败 / 已取消</button>
+          <button class="plain" data-filter="attention">需关注</button>
         </nav>
-        <div id="list"></div>
+        <div id="list" aria-busy="true"></div>
       </section>
-      <footer><span id="space"></span><span>Jimaku &nbsp; / &nbsp; 本地工作台</span></footer>
     </main>
+    <footer class="wrap"><span id="space"></span><span>Jimaku · 本地工作台</span></footer>
     <dialog id="dialog" aria-labelledby="heading">
       <div class="dialog-title">
         <h2 id="heading"></h2>
-        <button id="close" class="plain" data-icon="close" aria-label="关闭"></button>
+        <button id="close" class="plain icon-button" data-icon="close" aria-label="关闭"></button>
       </div>
       <div id="dialog-body"></div>
     </dialog>

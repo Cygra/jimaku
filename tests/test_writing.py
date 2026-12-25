@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import httpx
 from pydantic import ValidationError
+from yt_dlp import YoutubeDL
 
 from app import pipeline, writing
 from app.bilibili import Draft
@@ -52,6 +53,150 @@ class WritingTests(unittest.IsolatedAsyncioTestCase):
         return httpx.Response(
             200, json={"choices": [{"message": {"content": json.dumps(self.result)}}]}
         )
+
+    def setup_seasons(self):
+        self.cli = self.queue.publisher.biliup
+        self.cli.account = {"uid": 37, "nickname": "账号隐私"}
+        self.recommend = self.url + "/deepseek/seasons?uid=37"
+        ep = {
+            "seasonId": 15,
+            "sectionId": 101,
+            "archiveState": 0,
+            "state": 0,
+            "title": "试驾 CB400",
+        }
+        self.catalog = [
+            {
+                "season": {"id": 15, "title": "机车", "mid": 37, "captcha_token": "隐私"},
+                "sections": {
+                    "sections": [{"id": 101, "title": "试驾"}, {"id": 102, "title": "花絮"}]
+                },
+                "part_episodes": [
+                    {**ep, "bvid": "隐私"},
+                    {**ep, "seasonId": 999, "title": "其他合集"},
+                    {**ep, "archiveState": -1, "title": "未通过审核"},
+                    {**ep, "sectionId": 103, "title": "其他小节"},
+                ],
+            },
+            {
+                "season": {"id": 16, "title": "旅行", "mid": 37},
+                "sections": {"sections": [{"id": 201, "title": "正片"}]},
+            },
+            {"season": {"id": 17, "title": "无小节"}, "sections": {"sections": []}},
+        ]
+        self.command = self.enterContext(
+            patch.object(self.cli.runtime, "command", return_value=self.catalog)
+        )
+        self.result = {"matches": [{"number": 2, "reason": "试驾拍摄幕后"}]}
+
+    async def test_recommendation_uses_numbered_choices_not_draft_or_credentials(self):
+        self.setup_seasons()
+        metadata = {**SOURCE, "channel": "频道", "categories": ["汽车"], "tags": ["机车"]}
+        self.extract.return_value = "SOURCE " + json.dumps({**metadata, "private": "隐私"})
+        saved = await self.api.post(
+            self.url + "/draft", json={"title": "手写标题", "desc_prefix": "模板", "tag": "自选"}
+        )
+        await self.api.get(self.url)
+        self.command.assert_not_awaited()
+        self.assertFalse(self.requests)
+        response = await self.api.post(self.recommend)
+        self.assertEqual(response.status_code, 200)
+        self.command.assert_awaited_once_with("season", "list")
+        target = {
+            "uid": 37,
+            "season_id": 15,
+            "section_id": 102,
+            "title": "机车",
+            "section_title": "花絮",
+        }
+        self.assertEqual(response.json()["matches"], [{"target": target, "reason": "试驾拍摄幕后"}])
+        self.assertEqual(self.job["bilibili"], saved.json())
+        sent = json.loads(json.loads(self.requests[0].content)["messages"][1]["content"])
+        self.assertEqual(
+            sent,
+            {
+                "video": metadata,
+                "candidates": [
+                    {"number": 1, "season": "机车", "section": "试驾", "examples": ["试驾 CB400"]},
+                    {"number": 2, "season": "机车", "section": "花絮", "examples": []},
+                    {"number": 3, "season": "旅行", "section": "正片", "examples": []},
+                ],
+            },
+        )
+        self.result = SUGGESTIONS
+        await self.api.post(self.url + "/deepseek/suggest")
+        sent = json.loads(json.loads(self.requests[1].content)["messages"][1]["content"])
+        self.assertEqual(sent, SOURCE)
+        self.assertEqual((await self.api.get(self.url)).json()["writing"], SUGGESTIONS)
+        self.assertTrue((await self.api.post(self.recommend)).json()["cached"])
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_season_cache_tracks_catalog_source_and_explicit_refresh(self):
+        self.setup_seasons()
+        self.result = {"matches": [], "reason": "没有相符的主题"}
+        for expected in (False, True):
+            response = (await self.api.post(self.recommend)).json()
+            self.assertEqual(response["matches"], [])
+            self.assertEqual(response["cached"], expected)
+            self.assertEqual(response["reason"], "没有相符的主题")
+        self.assertEqual(len(self.requests), 1)
+        self.catalog[0]["season"]["title"] = "摩托"
+        self.assertFalse((await self.api.post(self.recommend)).json()["cached"])
+        self.catalog[0]["part_episodes"][0]["title"] = "试驾另一款"
+        self.assertFalse((await self.api.post(self.recommend)).json()["cached"])
+        self.extract.return_value = "SOURCE " + json.dumps({**SOURCE, "uploader": "新频道"})
+        await self.api.post(self.url + "/source?refresh=true")
+        self.assertFalse((await self.api.post(self.recommend)).json()["cached"])
+        self.assertFalse((await self.api.post(self.recommend + "&refresh=true")).json()["cached"])
+        self.assertEqual(len(self.requests), 5)
+
+    async def test_invalid_season_answers_are_not_cached(self):
+        self.setup_seasons()
+        for numbers in ((4,), (0,), (-1,), ("2",), (True,), (1, 1), (1, 2), ()):
+            self.result = {"matches": [{"number": n, "reason": "测试"} for n in numbers]}
+            self.assertEqual((await self.api.post(self.recommend)).status_code, 502)
+        self.result = {"matches": [{"number": 3, "reason": "  "}]}
+        self.assertEqual((await self.api.post(self.recommend)).status_code, 502)
+        self.assertFalse((self.folder / "season-suggestion.json").exists())
+
+    async def test_recommendation_rejects_unknown_account_locked_jobs_and_empty_catalog(self):
+        self.setup_seasons()
+        self.key.return_value = ""
+        self.assertEqual((await self.api.post(self.recommend)).status_code, 409)
+        self.key.return_value = "fake-key"
+        self.assertEqual((await self.api.post(self.recommend + "9")).status_code, 409)
+        self.command.assert_not_awaited()
+        self.command.return_value = [self.catalog[-1]]
+        self.assertEqual((await self.api.post(self.recommend)).status_code, 409)
+        self.queue.persist(self.job, bilibili={"state": "submitted"})
+        self.assertEqual((await self.api.post(self.recommend)).status_code, 409)
+        self.extract.assert_not_awaited()
+        self.assertFalse(self.requests)
+
+    async def test_recommendation_title_fallback_and_account_switch(self):
+        self.setup_seasons()
+        self.extract.side_effect = pipeline.CommandError("隐私")
+        self.queue.persist(self.job, title="试驾片场花絮")
+        response = (await self.api.post(self.recommend)).json()
+        self.assertTrue(response["title_only"])
+        self.assertNotIn("隐私", self.requests[0].content.decode())
+
+        async def switch(*args, **kwargs):
+            self.assertFalse(self.cli.lock.locked())
+            self.cli.account = {"uid": 99}
+            return {"matches": [{"number": 3, "reason": "新建议"}]}
+
+        with patch("app.translate.json_completion", side_effect=switch):
+            result = await self.api.post(self.recommend + "&refresh=true")
+        self.assertEqual(result.status_code, 409)
+        self.assertNotIn("新建议", (self.folder / "season-suggestion.json").read_text())
+
+    def test_source_template_extracts_only_selected_video_fields(self):
+        info = {**SOURCE, "channel": "频道", "tags": ["映像"], "categories": ["Film"]}
+        with YoutubeDL({"quiet": True}) as ydl:
+            text = ydl.evaluate_outtmpl(pipeline.SOURCE_PRINT, {**info, "private": "隐私"})
+        self.assertNotIn("private", text)
+        self.assertEqual(pipeline.parse_source(text.removeprefix("SOURCE ")), info)
 
     async def test_metadata_backfill_refresh_and_reuse(self):
         self.assertIsNone((await self.api.get(self.url)).json()["source"])

@@ -72,6 +72,17 @@ class Credentials:
         }
 
 
+class SeasonTarget(BaseModel):
+    """Local intent only. This is not a field in the video or Open Platform payload."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    uid: int = Field(gt=0)
+    season_id: int = Field(gt=0)
+    section_id: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=500)
+    section_title: str = Field(min_length=1, max_length=500)
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
     title: str = Field(default="", max_length=79)
@@ -82,6 +93,7 @@ class Draft(BaseModel):
     copyright: int = Field(default=2, ge=1, le=2)
     no_reprint: bool = False
     cover: CoverKey = "youtube"
+    season: SeasonTarget | None = None
 
     @field_validator("tag", mode="before")
     @classmethod
@@ -117,16 +129,27 @@ class Draft(BaseModel):
         return data
 
 
-async def plan(path):
+async def plan(path, *, open_platform=True):
     """Inspect the actual export, including any extra height from hard subtitles."""
     try:
         size = path.stat().st_size
-        if not path.is_file() or not 0 < size <= MAX_SIZE:
-            raise BiliError("成片为空或超过 4 GB，请重新导出。")
+        if not path.is_file() or size == 0:
+            raise BiliError("成片为空，请重新导出。")
         info = await probe(path)
         fps = float(Fraction(info.get("fps") or "0"))
     except (OSError, CommandError, ValueError, KeyError, ZeroDivisionError):
         raise BiliError("无法读取成片，请检查 MP4 和 FFprobe。") from None
+    media = {
+        "size": size,
+        "duration": info["duration"],
+        "width": info["w"],
+        "height": info["h"],
+        "soft": info["sub"],
+    }
+    if not open_platform:
+        return media
+    if size > MAX_SIZE:
+        raise BiliError("成片超过开放平台 4 GB 限制，请重新导出。")
     if info["duration"] >= 5 * 3600:
         raise BiliError("B 站要求视频时长小于 5 小时。")
     if info["w"] > 4096 or info["h"] > 2160 or fps > 120:
@@ -135,11 +158,7 @@ async def plan(path):
         raise BiliError("音轨超出 2 声道、48 kHz 或 320 kbps 的限制。")
     single = size <= SMALL_LIMIT
     return {
-        "size": size,
-        "duration": info["duration"],
-        "width": info["w"],
-        "height": info["h"],
-        "soft": info["sub"],
+        **media,
         "utype": "1" if single else "0",
         "parts": 1 if single else (size + PART_SIZE - 1) // PART_SIZE,
     }

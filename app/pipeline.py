@@ -20,7 +20,7 @@ class CommandError(RuntimeError):
     pass
 
 
-SOURCE_PRINT = "SOURCE %(.{title,description})j"
+SOURCE_PRINT = "SOURCE %(.{title,description,channel,uploader,tags,categories})j"
 SOURCE_FILE = "source-info.json"
 
 
@@ -31,7 +31,17 @@ def parse_source(text):
     description = data.get("description") or ""
     if not isinstance(description, str):
         raise ValueError("视频简介格式无效")
-    return {"title": data["title"].strip(), "description": description.strip()}
+    info = {"title": data["title"].strip(), "description": description.strip()}
+    channel = data.get("channel") or data.get("uploader")
+    if isinstance(channel, str) and channel.strip():
+        info["channel"] = channel.strip()[:150]
+    for field, limit in (("tags", 20), ("categories", 5)):
+        values = data.get(field)
+        if isinstance(values, list):
+            names = [v.strip()[:80] for v in values if isinstance(v, str) and v.strip()]
+            if names:
+                info[field] = names[:limit]
+    return info
 
 
 def cached_source(folder):

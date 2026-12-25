@@ -85,7 +85,10 @@ function writingTools(form, endpoint, info, draft) {
       );
       if (!form.isConnected) return;
       const next = action === "source" ? response : response.source;
-      if (next?.title !== source?.title || next?.description !== source?.description) options = {};
+      if (JSON.stringify(next) !== JSON.stringify(source)) {
+        options = {};
+        form.dispatchEvent(new Event("sourcechange"));
+      }
       source = next;
       if (generating) Object.assign(options, { titles: response.titles, tags: response.tags });
       if (action === "translate") options.translation = response.translation;

@@ -52,7 +52,8 @@ async def generate(action, source):
     try:
         async with translate.translation_client() as client:
             if action == "suggest":
-                result = await translate.json_completion(client, SUGGEST, source, temperature=0.7)
+                copy = {k: source[k] for k in ("title", "description")}
+                result = await translate.json_completion(client, SUGGEST, copy, temperature=0.7)
                 return {
                     "titles": choices(result["titles"]),
                     "tags": choices(result["tags"], tags=True),

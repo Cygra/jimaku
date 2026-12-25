@@ -1,0 +1,172 @@
+"use strict";
+
+// The browser history owns navigation. Filters and the library layout survive a
+// trip back to the creation screen, where the latest tasks are always visible.
+const taskList = $("#list");
+const library = () => location.hash === "#library";
+let layout = "list";
+try {
+  if (localStorage.getItem("jimaku.layout") === "grid") layout = "grid";
+} catch { /* Private browsing can disable local storage. */ }
+
+function taskStatus(j) {
+  const waiting = j.model === "doubao-tos" && j.stage === "transcribe";
+  const state = Object.keys(j.active || {}).length > 1 ? "" : j.status === "running"
+    ? `<progress aria-label="任务进度" ${waiting ? "" : `value="${j.percent}"`} max="100"></progress>`
+    : `<span class="meta">${j.status === "done" ? "耗时 " + elapsed(j.ended - j.started) : stages[j.stage] || ""}</span>`;
+  return `<div class="state">${badge(j)}${state}</div>
+    ${j.bilibili ? `<span class="publishing">B 站 · ${publicationLabel(j.bilibili)}</span>` : ""}`;
+}
+
+function taskCard(j) {
+  const done = j.status === "done";
+  const action = done
+    ? `<a class="btn download" title="下载成片" aria-label="下载成片" href="${file(j, "final.mp4")}">${icon("download")}<span>下载</span></a>`
+    : active(j)
+      ? `<button data-op="cancel" ${j.status === "stopping" ? "disabled" : ""}>取消</button>`
+      : '<button data-op="retry">重试</button>';
+  const poster = j.poster
+    ? `<img loading="lazy" decoding="async" draggable="false" src="${url(j)}/poster" alt="">`
+    : icon("film");
+  const meta = [labels[j.language], labels[j.model], labels[j.position]].join(" · ");
+  return `<button class="identity plain" data-op="view" title="${title(j)}">
+      <span class="thumb">${poster}
+        ${j.duration ? `<sub>${clock(j.duration)}</sub>` : ""}
+        ${done ? `<span class="play" data-op="play" title="播放成片">${icon("play")}</span>` : ""}
+      </span>
+      <span class="names">
+        <span class="title">${title(j)}</span>
+        <span class="meta">${date(j.queued)}<span class="resolution">${j.resolution ? " · " + html(j.resolution) : ""}</span></span>
+      </span>
+    </button>
+    <div class="params">${labels[j.language]}<span class="meta">${labels[j.model]} · ${labels[j.position]}</span></div>
+    <span class="card-info" title="${meta}">${labels[j.language]} · ${labels[j.model]}</span>
+    <div class="activity"></div>
+    <div class="actions">${action}<button class="plain more" title="查看详情" aria-label="查看详情" data-op="view">${icon("more")}</button></div>`;
+}
+
+function renderTasks() {
+  const q = $("#search").value.trim().toLowerCase();
+  const shown = library() ? jobs.filter(j =>
+    (j.title + " " + j.url).toLowerCase().includes(q) &&
+    (filter === "all" || filter === j.status ||
+      (filter === "working" && (active(j) || publishing(j))) ||
+      (filter === "attention" && (["failed", "cancelled"].includes(j.status) ||
+        ["failed", "unknown"].includes(j.bilibili?.state) || j.bilibili?.season_state === "pending"))))
+    : jobs.slice(0, 12);
+  $("#count").textContent = String(shown.length);
+  taskList.setAttribute("aria-busy", "false");
+
+  // Move only changed tasks. Polling must leave other posters, focus and scroll alone.
+  if (shown.length) {
+    $(".empty", taskList)?.remove();
+    const existing = new Map(Array.from(taskList.children, el => [el.dataset.id, el]));
+    shown.forEach((job, index) => {
+      const card = existing.get(job.id) || document.createElement("article");
+      const version = JSON.stringify([job.title, job.url, job.status, job.duration, job.poster,
+        job.queued, job.resolution, job.language, job.position, job.model]);
+      if (card.dataset.id !== job.id) {
+        card.dataset.id = job.id;
+        card.className = "task";
+      }
+      if (card.version !== version) {
+        card.innerHTML = taskCard(job);
+        card.version = version;
+        card.activity = null;
+      }
+      const activity = taskStatus(job);
+      if (activity !== card.activity) {
+        $(".activity", card).innerHTML = activity;
+        card.activity = activity;
+      }
+      if (taskList.children[index] !== card) taskList.insertBefore(card, taskList.children[index] || null);
+      existing.delete(job.id);
+    });
+    for (const card of existing.values()) card.remove();
+  } else {
+    const empty = `<div class="empty">${icon(jobs.length ? "search" : "film")}
+      <div><h3>${jobs.length ? "没有匹配的任务" : "还没有任务"}</h3>
+      <p>${jobs.length ? "试试其他关键词或筛选条件" : "粘贴 YouTube 链接，制作第一条字幕视频"}</p></div>
+      ${library() ? '<a class="btn" href="#home">回到工作台</a>' : ""}</div>`;
+    if (!$(".empty", taskList) || taskList.dataset.empty !== empty) taskList.innerHTML = empty;
+    taskList.dataset.empty = empty;
+  }
+  updateRail();
+}
+
+function updateRail() {
+  const tools = $("#rail-buttons");
+  const end = taskList.scrollWidth - taskList.clientWidth;
+  tools.hidden = library() || end < 2;
+  if (tools.hidden) return;
+  $('[data-scroll="-1"]').disabled = taskList.scrollLeft <= 1;
+  $('[data-scroll="1"]').disabled = taskList.scrollLeft >= end - 1;
+}
+taskList.addEventListener("scroll", updateRail, {passive:true});
+new ResizeObserver(updateRail).observe(taskList);
+$("#rail-buttons").onclick = e => {
+  const button = e.target.closest("[data-scroll]");
+  if (button) taskList.scrollBy({left: Number(button.dataset.scroll) * taskList.clientWidth});
+};
+
+function applyLayout() {
+  taskList.className = library() ? layout : "rail";
+  document.querySelectorAll("[data-layout]").forEach(b =>
+    b.setAttribute("aria-pressed", b.dataset.layout === layout));
+}
+$(".switch").onclick = e => {
+  const next = e.target.closest("[data-layout]")?.dataset.layout;
+  if (!next || next === layout) return;
+  layout = next;
+  applyLayout();
+  reveal(taskList);
+  try { localStorage.setItem("jimaku.layout", layout); } catch { /* session only */ }
+};
+
+function navigate() {
+  const inLibrary = library();
+  document.body.classList.toggle("library", inLibrary);
+  $("#shelf-title span").textContent = inLibrary ? "任务库" : "最近任务";
+  document.querySelectorAll(".bar nav a").forEach(link => {
+    if (link.hash === (inLibrary ? "#library" : "#home")) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  applyLayout();
+  if (taskList.getAttribute("aria-busy") === "false") draw();
+  reveal($(".collection"));
+  taskList.scrollLeft = 0;
+  window.scrollTo({top: 0, behavior: "instant"});
+}
+window.addEventListener("hashchange", navigate);
+window.addEventListener("scroll", () => $("#header").classList.toggle("scrolled", scrollY > 16), {passive:true});
+function searchTasks() {
+  if (!library()) {
+    history.pushState(null, "", "#library");
+    navigate();
+  }
+  $("#search").focus();
+  $("#search").select();
+}
+$("#find").onclick = searchTasks;
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey &&
+      !document.querySelector("dialog[open]") && !e.target.matches("input,textarea,select,[contenteditable]")) {
+    e.preventDefault();
+    searchTasks();
+  }
+});
+
+const options = $("#options");
+$("#open-options").onclick = () => options.showModal();
+$("#apply-options").onclick = $("#close-options").onclick = () => options.close();
+$("#reset-options").onclick = () => {
+  for (const name of ["position", "size", "encoding"]) {
+    const select = form.elements[name];
+    select.selectedIndex = Math.max(0, Array.from(select.options).findIndex(o => o.defaultSelected));
+  }
+  preview();
+};
+navigate();
+preview();
+poll();
+setInterval(status, 30000);

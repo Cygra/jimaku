@@ -10,6 +10,15 @@ const icons = {
   play: "M8 5v14l11-7z",
   download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
   more: "M5 12h.3m6.5 0h.3m6.5 0h.3",
+  tv: "M7 3l3 4m7-4-3 4M6 7h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3Zm3 6v2m6-2v2",
+  language: "M3 5h11M8.5 3v2m3 0Q11 13 3 16M5 9q2 4 6 6m1 6 5-12 5 12m-8-4h6",
+  wave: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
+  tune: "M3 6h3m4 0h11M3 12h11m4 0h3M3 18h3m4 0h11M6 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0m8 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0m-8 6a2 2 0 1 0 4 0 2 2 0 0 0-4 0",
+  down: "M6 9l6 6 6-6",
+  left: "M15 5l-7 7 7 7",
+  right: "M9 5l7 7-7 7",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  rows: "M3 5h.1M8 5h13M3 12h.1M8 12h13M3 19h.1M8 19h13",
   film: "M3 5h18v14H3zM7 15h3m3 0h4M7 11h10",
 };
 const icon = (k) =>
@@ -89,14 +98,15 @@ const url = (j) => "/api/jobs/" + j.id,
   file = (j, f) => url(j) + "/files/" + f;
 const active = (j) => ["queued", "running", "stopping"].includes(j.status);
 const publishing = (j) =>
-  ["checking", "uploading_cover", "uploading", "merging", "submitting"].includes(j.bilibili?.state);
+  ["checking", "uploading_cover", "uploading", "merging", "submitting"].includes(j.bilibili?.state) ||
+  j.bilibili?.season_state === "adding";
 const publicationLabel = (b) =>
   ({
     draft: "本地草稿",
     armed: "等待导出后投稿",
     checking: "等待上传或检查中",
     uploading_cover: "上传封面中",
-    uploading: "上传中 " + b.percent + "%",
+    uploading: b.percent == null ? "正在上传成片" : "上传中 " + b.percent + "%",
     merging: "合片中",
     submitting: "提交中",
     submitted: "已提交",
@@ -109,7 +119,6 @@ let jobs = [],
   detail = null,
   timer,
   health,
-  lastView = "",
   refreshId = 0;
 function toast(text) {
   const node = $("#toast");
@@ -197,6 +206,7 @@ function matchSource() {
     : health && !health.key
       ? "未配置 DeepSeek 密钥，转写后将暂停。"
       : "日语文本交给 DeepSeek 翻译。";
+  form.classList.toggle("has-source", !!raw);
   const hint = $("#privacy");
   if (hint.textContent !== asr + translation) hint.textContent = asr + translation;
 }
@@ -213,6 +223,8 @@ function preview() {
   matchSource();
   const lang = $("#language").value,
     pos = $("#position").value;
+  $("#language-name").textContent = labels[lang];
+  $("#model-name").textContent = labels[$("#model").value];
   $("#size").disabled = pos === "soft";
   $("#profile-info").textContent = profileHelp(pos, $("#encoding").value);
   $("#preview").className = [pos, $("#size").value, lang].join(" ");
@@ -233,6 +245,7 @@ form.onsubmit = async (e) => {
     $("#search").value = "";
     choose("all");
     await refresh();
+    $("#list").scrollTo({left: 0});
     toast("任务已加入队列");
   } catch (e) {
     toast(e.message);
@@ -247,6 +260,7 @@ function choose(value) {
     b.setAttribute("aria-pressed", b.dataset.filter === value);
   });
   draw();
+  if (library()) reveal(taskList);
 }
 $("#tabs").onclick = (e) => {
   if (e.target.dataset.filter) choose(e.target.dataset.filter);
@@ -285,55 +299,14 @@ function badge(j) {
     j.status === "running" && j.stage ? stages[j.stage] + " " + stageProgress(j, j.stage, j.percent) : labels[j.status];
   return `<span class="badge ${j.status}">${label}</span>`;
 }
-function row(j) {
-  const action =
-    j.status === "done"
-      ? `<a class="btn" href="${file(j, "final.mp4")}">${icon("download")}下载</a>`
-      : active(j)
-        ? `<button data-op="cancel" ${j.status === "stopping" ? "disabled" : ""}>取消</button>`
-        : '<button data-op="retry">重试</button>';
-  const waiting = j.model === "doubao-tos" && j.stage === "transcribe";
-  const state =
-    j.status === "running"
-      ? Object.keys(j.active || {}).length > 1
-        ? ""
-        : `<progress ${waiting ? "" : `value="${j.percent}"`} max="100"></progress>`
-      : `<span class="meta">${j.status === "done" ? "耗时 " + elapsed(j.ended - j.started) : stages[j.stage] || (j.status === "queued" ? "等待处理" : "")}</span>`;
-  return `<article class="task" data-id="${j.id}">
-    <button class="identity plain" data-op="view">
-      <span class="thumb">${j.poster ? `<img src="${url(j)}/poster" alt="">` : icon("film")}${j.duration ? `<sub>${clock(j.duration)}</sub>` : ""}</span>
-      <span class="names"><span class="title">${title(j)}</span><span class="meta">${date(j.queued)} ${j.resolution ? " · " + html(j.resolution) : ""}</span></span>
-    </button>
-    <div class="params">${labels[j.language]}<span class="meta">${labels[j.model]} · ${labels[j.position]}</span></div>
-    <div class="state">${badge(j)}${state}${j.bilibili ? `<span class="meta">B 站 · ${publicationLabel(j.bilibili)}</span>` : ""}</div>
-    <div class="actions">${action}<button class="plain more" title="查看详情" aria-label="查看详情" data-op="view">${icon("more")}</button></div>
-    </article>`;
-}
 function draw() {
   matchSource();
-  const q = $("#search").value.trim().toLowerCase();
-  const shown = jobs.filter(
-    (j) =>
-      (j.title + " " + j.url).toLowerCase().includes(q) &&
-      (filter === "all" ||
-        filter === j.status ||
-        (filter === "working" && (active(j) || publishing(j))) ||
-        (filter === "attention" && (["failed", "cancelled"].includes(j.status) ||
-          ["failed", "unknown"].includes(j.bilibili?.state)))),
-  );
-  $("#count").textContent = jobs.length;
-  const view = shown.length
-    ? shown.map(row).join("")
-    : `<div class="empty">${icon("film")}<h3>${!q && !jobs.length ? "还没有任务" : "没有匹配的任务"}</h3>${!q && !jobs.length ? "粘贴 YouTube 链接，生成第一条字幕视频" : "试试其他关键词或筛选条件"}</div>`;
-  if (view !== lastView) {
-    $("#list").innerHTML = view;
-    lastView = view;
-  }
+  renderTasks();
   if (detail) {
     const job = jobs.find((j) => j.id === detail);
     if (!job) modal.close();
     else if (body.dataset.version !== JSON.stringify(job)) show(job);
-    else if (job.active?.encode !== undefined) {
+    else if (job.status === "running" && job.active?.encode !== undefined) {
       // The normal one-second poll also ticks down between percentage changes.
       $(".encode-eta", body).textContent = encodeEstimate(job);
     }
@@ -344,11 +317,21 @@ function draw() {
     if (current) updateExportLinks(manual, current);
   }
 }
+function reveal(element) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  element.animate(
+    [{ opacity: .35, transform: "translateY(7px)" }, { opacity: 1, transform: "none" }],
+    { duration: 260, easing: "cubic-bezier(.22,.76,.24,1)" },
+  );
+}
 function openModal(heading, content) {
+  const updating = modal.open && $("#heading").textContent === heading;
+  const scroll = updating ? modal.scrollTop : 0;
   $("#heading").textContent = heading;
   body.innerHTML = content;
   if (!modal.open) modal.showModal();
-  modal.scrollTop = 0;
+  else if (!updating) reveal(body);
+  modal.scrollTop = scroll;
 }
 $("#close").onclick = () => modal.close();
 modal.onclose = () => {
@@ -362,7 +345,7 @@ function player(j) {
       ? `<track default kind="subtitles" label="${labels[j.language]}" srclang="${j.language === "ja" ? "ja" : "zh"}" src="${url(j)}/subtitles.vtt?v=${j.ended}">`
       : "";
   const poster = j.poster ? `poster="${url(j)}/poster"` : "";
-  return `<video controls preload="metadata" ${poster} src="${file(j, "final.mp4")}?inline=true&v=${j.ended}">${track}</video>`;
+  return `<video controls playsinline preload="metadata" ${poster} src="${file(j, "final.mp4")}?inline=true&v=${j.ended}">${track}</video>`;
 }
 function show(j) {
   detail = j.id;
@@ -375,6 +358,9 @@ function show(j) {
     return;
   }
   const old = j.status !== "done" && j.files.includes("final.mp4");
+  const processOpen = $(".task-detail", body)?.dataset.id === j.id
+    ? $(".process", body).open
+    : j.status !== "done";
   const canSwitch = ["failed", "cancelled"].includes(j.status) &&
     !j.editable && !j.has_transcript && !j.tos_pending && !publishing(j);
   const actions = active(j)
@@ -382,11 +368,13 @@ function show(j) {
     : `<button class="danger" data-op="delete">删除任务</button>${j.editable ? '<button data-op="edit">校对与重新导出</button>' : ""}${j.status !== "done" ? '<button class="primary" data-op="retry">重试</button>' : ""}`;
   openModal(
     "任务详情",
-    `<div data-id="${j.id}">
+    `<div class="task-detail" data-id="${j.id}">
+    ${j.status === "done" ? player(j) : ""}
     <h3>${title(j)}</h3><div class="info">${badge(j)}<span>${labels[j.model]} · ${labels[j.language]} · ${labels[j.position]}</span><a href="${html(j.url)}" target="_blank" rel="noreferrer">原视频 ↗</a></div>
     ${j.error ? `<div class="error">${html(j.error)}</div>` : ""}
     ${old ? '<p class="hint">当前 MP4 是上一次成功导出的版本。</p>' : ""}
-    ${j.status === "done" ? player(j) : ""}
+    <details class="process" ${processOpen ? "open" : ""}>
+    <summary>处理进度${j.status === "done" ? " · 耗时 " + elapsed(j.ended - j.started) : ""}</summary>
     <ul class="timeline">${Object.entries(stages)
       .filter(([k]) => !(k === "translate" && j.language === "ja"))
       .map(
@@ -394,7 +382,7 @@ function show(j) {
           `<li><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${stageStatus(j, k)}</span></li>`,
       )
       .join("")}</ul>
-    <div class="sub">${html(j.note)} ${j.status === "done" ? "本次耗时 " + elapsed(j.ended - j.started) : ""}</div>
+    <div class="sub">${html(j.note)}</div></details>
     ${canSwitch ? `<div class="model-switch"><label>下次转写<select id="next-model">${$("#model").innerHTML}</select></label>
       <button data-op="model" disabled>保存选择</button></div><p id="next-info" class="sub"></p>` : ""}
     <div class="files">${j.files.map((f) => `<a class="btn ${f === "final.mp4" ? "primary" : ""}" href="${file(j, f)}">${icon("download")}${files[f]}</a>`).join("")}</div>
@@ -420,15 +408,27 @@ function publicationPanel(j) {
     button = "",
     note = b?.error || "";
   if (b?.state === "submitted") {
-    text += " · " + html(b.resource_id);
+    if (b.provider === "biliup") {
+      const id = encodeURIComponent(b.bvid || "av" + b.aid);
+      text += ` · <a href="https://www.bilibili.com/video/${id}" target="_blank" rel="noreferrer">${id} ↗</a>`;
+    } else text += " · " + html(b.resource_id);
     button = '<button data-op="review">查询审核状态</button>';
     note = "本地重新导出不会更新已提交的稿件。";
+    if (b.season_state && b.draft.season) {
+      const status = { adding: "正在加入合集", joined: "投稿后已加入", pending: "待加入合集" };
+      note = status[b.season_state] + " · " + targetLabel(b.draft.season);
+      if (b.season_state === "pending") {
+        note += "。可在审核通过后重试，不会重复投稿。";
+        button += '<button data-op="join-season">重试加入合集</button>';
+      }
+    }
   } else if (b?.state === "armed") {
     button = '<button data-op="disarm">取消自动投稿</button>';
   } else if (!publishing(j) && b?.state !== "unknown" && j.status !== "stopping") {
     button = '<button data-op="bilibili">B 站投稿</button>';
-    if (!note) note = "可保存本地草稿、取用手动投稿素材，或使用已授权的 API 投稿。";
+    if (!note) note = "可保存本地草稿、手动投稿或登录 B 站后上传。";
   }
+  if (b?.uid && b.state !== "draft") text += " · UID " + html(b.uid);
   return `<div><strong>哔哩哔哩 · ${text}</strong><div class="sub" id="bili-review">${html(note)}</div></div>${button}`;
 }
 
@@ -497,23 +497,28 @@ function coverPicker(form, endpoint, initial, change) {
 async function publicationEditor(j) {
   const endpoint = url(j) + "/bilibili";
   const info = await api(endpoint);
-  const { configured, media, error } = info;
+  const { configured, media } = info;
   if (!modal.open || detail !== j.id) return;
   const draft = j.bilibili?.draft || {};
   const auto = ["queued", "running"].includes(j.status);
-  const ready = configured && (auto || (j.status === "done" && media));
-  const summary = media
-    ? `MP4 · ${media.width} × ${media.height} · ${clock(media.duration)} · ${(media.size / 1024 ** 2).toFixed(1)} MiB` +
-      (configured ? (media.utype === "1" ? " · 整文件上传" : " · 分 " + media.parts + " 片上传") : "")
-    : auto && configured ? "自动投稿仅对本次导出生效。导出失败、取消或重启服务后需重新安排。" : "";
+  const personal = !configured || info.biliup?.saved || !!draft.season;
+  const movie = media || info.personal_media;
+  const summary = movie
+    ? `MP4 · ${movie.width} × ${movie.height} · ${clock(movie.duration)} · ${(movie.size / 1024 ** 2).toFixed(1)} MiB`
+    : auto ? "自动投稿仅对本次导出生效。导出失败、取消或重启服务后需重新安排。" : "";
   detail = null;
   openModal(
     "B 站投稿",
     `<form id="bili-form">
-      <div class="info"><span class="badge ${configured ? "done" : ""}">${configured ? "已配置凭证" : "手动投稿可用"}</span>${summary}</div>
-      ${error ? `<div class="error">${html(error)}</div>` : ""}
-      ${(media?.soft ?? (j.position === "soft")) ? '<p class="error">成片使用软字幕，平台转码后字幕可能丢失。建议先重新导出硬字幕。</p>' : ""}
-      <details id="manual-post" class="writing-panel" data-job="${j.id}" ${configured ? "" : "open"}>
+      <div class="info">${summary}<span id="upload-method"></span></div>
+      ${configured ? `<label>投稿账号<select name="provider">
+        <option value="biliup" ${personal ? "selected" : ""}>个人账号 · biliup</option>
+        <option value="official" ${personal ? "" : "selected"}>开放平台 · 已配置凭证</option>
+      </select></label>` : ""}
+      <div class="writing-panel bili-account" ${personal ? "" : "hidden"}></div>
+      <div class="error" id="media-error" hidden></div>
+      ${(movie?.soft ?? (j.position === "soft")) ? '<p class="error">成片使用软字幕，平台转码后字幕可能丢失。建议先重新导出硬字幕。</p>' : ""}
+      <details id="manual-post" class="writing-panel" data-job="${j.id}" ${configured || info.biliup?.saved ? "" : "open"}>
         <summary>手动投稿</summary>
         <p class="sub">复制下方表单的当前内容，简介包含已启用的模板。在创作中心登录、选择文件并确认投稿。无需 API 授权。</p>
         <div class="manual-actions">
@@ -555,12 +560,10 @@ async function publicationEditor(j) {
       </div>
       <div class="edit-style">
         <label>创作类型<select name="copyright"><option value="2">转载</option><option value="1">原创</option></select></label>
-        <label>二级分区${configured
-          ? '<select name="tid" disabled><option value="">正在获取分区…</option></select>'
-          : `<span class="input"><input type="number" name="tid" min="1" placeholder="授权后选择，或先填 ID" value="${draft.tid ?? ""}"></span>`}
-        </label>
+        <label id="zone">二级分区<span class="input"><input type="number" name="tid" min="1" placeholder="登录后选择，或先填 ID" value="${draft.tid ?? ""}"></span></label>
       </div>
       <div id="source-link" class="sub">转载来源 · ${html(j.url)}</div>
+      <div id="season-picker" hidden></div>
       <label id="no-reprint" hidden><input type="checkbox" name="no_reprint" ${draft.no_reprint ? "checked" : ""}> 禁止他人转载</label>
       <label>视频标签<span class="input"><input name="tag" maxlength="199" placeholder="多个标签用逗号分隔" value="${html(draft.tag || "")}"></span></label>
       <div id="tag-options" class="writing-options"></div>
@@ -600,17 +603,20 @@ async function publicationEditor(j) {
         <textarea id="bili-desc" name="desc" rows="3" placeholder="填写正文，或从原视频简介中选择原文或译文">${html(draft.desc || "")}</textarea>
         <div class="sub" id="desc-count" role="status"></div>
       </div>
-      <p class="sub">${configured ? "请确认有权发布此内容。投稿会将封面、成片和稿件信息发送至 B 站审核。" : "尚未配置 B 站 API。手动投稿请在创作中心选择分区。保存草稿只写入本机。"}</p>
+      <p class="sub" id="publish-note"></p>
       <div class="controls">
         <button id="back" type="button">返回</button>
-        <button type="submit" class="${ready ? "" : "primary"}">保存本地草稿</button>
-        <button type="button" id="publish" ${ready ? 'class="primary"' : ""} disabled>${auto ? "导出后自动投稿" : "上传并投稿"}</button>
+        <button type="submit">保存本地草稿</button>
+        <button type="button" id="precheck" hidden>仅预检</button>
+        <button type="button" id="publish" disabled>${auto ? "导出后自动投稿" : "上传并投稿"}</button>
       </div>
     </form>`,
   );
   const form = $("#bili-form"),
     fields = form.elements,
-    send = $("#publish");
+    send = $("#publish"),
+    check = $("#precheck"),
+    accountPanel = $(".bili-account", form);
   const descriptionPrefix = writingTools(form, endpoint, info, j.bilibili?.draft);
   manualPosting(form, j, endpoint, descriptionPrefix);
   fields.copyright.value = draft.copyright || 2;
@@ -626,12 +632,25 @@ async function publicationEditor(j) {
     else modal.close();
   };
   $("#back").onclick = back;
-  let saving = false,
+  let saving = false, account = null, zonesLoaded = false, zoneVersion = 0,
     cover,
     coverReady;
+  const provider = () => fields.provider?.value || "biliup";
+  const personalChannel = () => provider() === "biliup";
+  const picker = seasonPicker($("#season-picker", form), draft.season, updateButtons, endpoint);
   function updateButtons() {
-    $('button[type="submit"]', form).disabled = saving || !cover;
-    send.disabled = saving || !ready || fields.tid.disabled || !coverReady;
+    const ready = zonesLoaded && (auto || (j.status === "done" && (personalChannel() ? movie : media)));
+    const save = $('button[type="submit"]', form);
+    save.disabled = saving || !cover;
+    save.classList.toggle("primary", !ready);
+    send.classList.toggle("primary", !!ready);
+    send.disabled = saving || !ready || !coverReady || (personalChannel() && !picker.ready());
+    check.hidden = !personalChannel() || !account || auto;
+    check.disabled = send.disabled;
+    if (fields.provider) fields.provider.disabled = saving;
+    $("#publish-note", form).textContent = ready
+      ? (check.hidden ? "" : "仅预检不会上传文件。") + "请确认有权发布此内容，投稿会将封面、成片和稿件信息发给 B 站审核。"
+      : "保存草稿只写入本机。手动投稿请在创作中心选择分区。";
   }
   coverPicker(form, endpoint, draft.cover, (key, loaded) => {
     cover = key;
@@ -642,10 +661,11 @@ async function publicationEditor(j) {
     else link.removeAttribute("href");
     updateButtons();
   });
-  async function submit(publish) {
+  async function submit(publish, preview = false) {
     if (saving || !cover || (publish && send.disabled) || !form.reportValidity()) return;
     const data = {
       cover,
+      season: personalChannel() ? picker.value() : null,
       title: fields.title.value.trim(),
       copyright: Number(fields.copyright.value),
       no_reprint: fields.copyright.value === "1" && fields.no_reprint.checked,
@@ -656,11 +676,17 @@ async function publicationEditor(j) {
     };
     if (publish && (!data.title || !data.tid || !data.tag.trim()))
       return toast("请填写标题、标签并选择二级分区。");
+    const target = personalChannel() ? "UID " + account?.uid : "开放平台账号";
+    const destination = data.season ? "\n投稿后尝试加入合集 · " + targetLabel(data.season) : "";
+    if (publish && !preview && !confirm(`确认使用 ${target} ${auto ? "在本次导出后自动投稿" : "上传并提交审核"}？\n《${data.title}》${destination}`)) return;
     saving = true;
     updateButtons();
-    const op = publish ? `/publish?mode=${auto ? "after_export" : "now"}&queued=${j.queued}` : "/draft";
+    const channel = personalChannel() ? "&provider=biliup&uid=" + account?.uid : "&provider=official";
+    const op = preview ? `/precheck?uid=${account.uid}&queued=${j.queued}` :
+      publish ? `/publish?mode=${auto ? "after_export" : "now"}&queued=${j.queued}${channel}` : "/draft";
     try {
       await api(endpoint + op, "POST", data);
+      if (preview) return toast(data.season ? "账号、分区、成片及合集小节预检通过，未上传文件" : "账号、分区和成片预检通过，未上传文件");
       await refresh();
       if (form.isConnected) {
         back();
@@ -678,21 +704,54 @@ async function publicationEditor(j) {
     submit(false);
   };
   send.onclick = () => submit(true);
-  if (!configured) return;
-  try {
-    const categories = await api("/api/bilibili/categories", "POST");
-    if (!categories.length) throw Error("暂无可用分区，请稍后重试。");
-    fields.tid.replaceChildren(new Option("请选择分区", ""));
-    for (const { tid, label } of categories) fields.tid.add(new Option(label, tid));
-    fields.tid.value = draft.tid || "";
-    fields.tid.disabled = false;
+  check.onclick = () => submit(true, true);
+  async function loadZones() {
+    const version = ++zoneVersion;
+    const cli = personalChannel();
+    const tid = fields.tid.value;
+    zonesLoaded = false;
+    const zone = $("#zone", form);
+    accountPanel.hidden = !cli;
+    picker.reset(cli);
+    $("#upload-method", form).textContent = cli || !media ? "" :
+      media.utype === "1" ? "整文件上传" : "分 " + media.parts + " 片上传";
+    const error = $("#media-error", form);
+    error.hidden = !info.error || (cli && !!movie);
+    error.textContent = info.error || "";
+    zone.innerHTML = '二级分区<span class="input"><input type="number" name="tid" min="1" placeholder="登录后选择，或先填 ID"></span>';
+    fields.tid.value = tid;
     updateButtons();
-  } catch (e) {
-    if (form.isConnected) {
-      fields.tid.replaceChildren(new Option("分区获取失败", draft.tid || ""));
+    if (cli && !account) return;
+    fields.tid.disabled = true;
+    fields.tid.placeholder = "正在获取分区…";
+    let loaded = false;
+    try {
+      const query = cli ? "?provider=biliup&uid=" + account.uid : "";
+      const categories = await api("/api/bilibili/categories" + query, "POST");
+      if (!form.isConnected || version !== zoneVersion) return;
+      if (!categories.length) throw Error("暂无可用分区，请稍后重试。");
+      zone.innerHTML = '二级分区<select name="tid"><option value="">请选择分区</option></select>';
+      for (const item of categories) fields.tid.add(new Option(item.label, item.tid));
+      fields.tid.value = tid;
+      loaded = true;
+    } catch (e) {
+      if (!form.isConnected || version !== zoneVersion) return;
+      fields.tid.disabled = false;
+      fields.tid.placeholder = "获取失败，可先填 ID";
       toast(e.message);
     }
+    // Both reads use the same CLI lock. A category error needn't block draft suggestions.
+    if (cli) await picker.load(account.uid);
+    if (!form.isConnected || version !== zoneVersion) return;
+    zonesLoaded = loaded;
+    updateButtons();
   }
+  if (fields.provider) fields.provider.onchange = loadZones;
+  biliupAccount(accountPanel, (current) => {
+    account = current;
+    if (personalChannel()) loadZones();
+  });
+  if (!personalChannel()) loadZones();
 }
 
 async function editor(j) {
@@ -700,13 +759,15 @@ async function editor(j) {
   detail = null;
   openModal(
     "校对与重新导出",
-    `<div class="edit-style">
+    `<div class="editor">
+    <div class="edit-preview">
+    ${j.files.includes("final.mp4") ? player(j) : ""}
+    <div class="edit-style">
     <label>字幕位置<select id="edit-position">${$("#position").innerHTML}</select></label>
     <label>字号<select id="edit-size">${$("#size").innerHTML}</select></label>
     <label>视频编码<select id="edit-encoding">${$("#encoding").innerHTML}</select></label></div>
     <p class="profile" id="edit-info"></p>
     <p class="sub">清空同一句的所有文本可移除该句。手动修改和重新导出不调用 DeepSeek。导出成功后替换原成片。</p>
-    ${j.files.includes("final.mp4") ? player(j) : ""}
     <section id="proofread">
       <div class="proof-head">
         <button id="proof-run" type="button">智能校对</button>
@@ -720,7 +781,8 @@ async function editor(j) {
       </div>
       <div id="proof-list"></div>
     </section>
-    <div class="lines">${items
+    </div>
+    <div class="lines" aria-label="逐句校对">${items
       .map(
         (
           c,
@@ -730,7 +792,7 @@ async function editor(j) {
       ${j.language !== "ja" ? `<textarea maxlength="1000" aria-label="中文 ${i + 1}" data-lang="zh">${html(c.zh)}</textarea>` : ""}</div>`,
       )
       .join("")}</div>
-    <div class="controls"><button id="back">返回</button><button class="primary" id="rebuild">保存并重新导出</button></div>`,
+    <div class="controls"><button id="back">返回</button><button class="primary" id="rebuild">保存并重新导出</button></div></div>`,
   );
   const pos = $("#edit-position"),
     size = $("#edit-size");
@@ -778,7 +840,11 @@ document.addEventListener("click", async (e) => {
     j = jobs.find((item) => item.id === action.closest("[data-id]").dataset.id);
   if (!j) return;
   try {
-    if (op === "view") return show(j);
+    if (op === "view" || op === "play") {
+      show(j);
+      if (op === "play") $("video", body)?.play().catch(() => toast("请点击播放器开始播放"));
+      return;
+    }
     if (op === "model") {
       await api(url(j) + "/model", "POST", { model: $("#next-model", body).value });
       await refresh();
@@ -786,6 +852,19 @@ document.addEventListener("click", async (e) => {
     }
     if (op === "edit") return await editor(j);
     if (op === "bilibili") return await publicationEditor(j);
+    if (op === "join-season") {
+      const b = j.bilibili;
+      if (!confirm(`确认将 ${b.bvid || "av" + b.aid} 加入「${targetLabel(b.draft.season)}」？\nUID ${b.uid}，不会重复投稿。`)) return;
+      action.disabled = true;
+      try {
+        await api(url(j) + "/bilibili/season", "POST");
+        await refresh();
+        toast("已核对稿件在目标小节中");
+      } finally {
+        action.disabled = false;
+      }
+      return;
+    }
     if (op === "review") {
       const result = $("#bili-review", body);
       const review = await api(url(j) + "/bilibili/review", "POST");
@@ -813,7 +892,7 @@ async function status() {
     health = await api("/api/status");
     const ok = !health.missing.length;
     btn.className = "plain system " + (ok ? "online" : "warn");
-    $("span", btn).textContent = ok ? "本地服务在线" : "缺少依赖";
+    $("span", btn).textContent = ok ? "本机在线" : "缺少依赖";
     $("#space").textContent = `本机可用空间 ${health.free} GB`;
     preview();
   } catch {
@@ -857,6 +936,14 @@ async function poll() {
   }
   setTimeout(poll, jobs.some((j) => active(j) || publishing(j)) ? 1000 : 4000);
 }
-preview();
-poll();
-setInterval(status, 30000);
+
+
+$("#seasons-button").onclick = () => showBiliupAccount(true);
+$("#bili-account-button").onclick = () => showBiliupAccount();
+function openAccountLink() {
+  if (!modal.open && ["#biliup", "#seasons"].includes(location.hash)) {
+    showBiliupAccount(location.hash === "#seasons");
+  }
+}
+openAccountLink();
+window.addEventListener("hashchange", openAccountLink);
