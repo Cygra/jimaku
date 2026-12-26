@@ -20,6 +20,37 @@ class CoverError(Exception):
     pass
 
 
+async def fetch_poster(folder, url):
+    """A small, optional preview. It can never become the upload cover."""
+    video = youtube_url(url)[-11:]
+    try:
+        async with asyncio.timeout(4), httpx.AsyncClient(follow_redirects=False) as http:
+            async with http.stream("GET", f"https://i.ytimg.com/vi/{video}/mqdefault.jpg") as res:
+                res.raise_for_status()
+                data = bytearray()
+                async for chunk in res.aiter_bytes():
+                    if len(data) + len(chunk) > 1_000_000:
+                        return
+                    data.extend(chunk)
+        with Image.open(BytesIO(data), formats=("JPEG",)) as image:
+            # Reject YouTube's small placeholder and avoid decoding oversized files.
+            if image.width < 240 or image.height < 135 or image.width * image.height > 2_000_000:
+                return
+            image.load()
+        tmp = folder / "poster.tmp"
+        tmp.write_bytes(data)
+        tmp.replace(folder / "poster.jpg")
+    except (
+        httpx.HTTPError,
+        OSError,
+        TimeoutError,
+        ValueError,
+        SyntaxError,
+        Image.DecompressionBombError,
+    ):
+        pass  # prepare_source will extract a frame if the thumbnail was unavailable.
+
+
 @dataclass(frozen=True, repr=False)
 class Cover:
     data: bytes
@@ -56,7 +87,10 @@ def validate(data):
 
 def stored(folder, key: CoverKey):
     try:
-        with (folder / f"cover-{key}").open("rb") as file:
+        path = folder / f"cover-{key}"
+        if folder.is_symlink() or path.is_symlink():
+            raise CoverError("封面路径无效，请重新选择。")
+        with path.open("rb") as file:
             data = file.read(MAX_BYTES + 1)
     except OSError:
         raise CoverError("找不到封面，请重新选择。") from None
@@ -65,10 +99,39 @@ def stored(folder, key: CoverKey):
     return validate(data)
 
 
+def for_finder(folder, key: CoverKey):
+    # File pickers need an extension. Keep the existing cache and share its bytes.
+    cover = stored(folder, key)
+    path = folder / f"cover-{key}"
+    image = path.with_suffix(".png" if cover.format == "png" else ".jpg")
+    try:
+        image.hardlink_to(path)
+    except FileExistsError:
+        if image.is_symlink() or not image.samefile(path):
+            raise CoverError("封面文件已变化，请重新选择。") from None
+    return image
+
+
+def remove_cached(path):
+    for extension in (".png", ".jpg"):
+        alias = path.with_suffix(extension)
+        if alias.is_file() and not alias.is_symlink() and alias.samefile(path):
+            alias.unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+
+
 def store(folder, key: CoverKey, cover):
     path = folder / f"cover-{key}"
     tmp = path.with_suffix(".tmp")
     try:
+        # Re-selecting the same custom image must preserve any Finder hard link.
+        if (
+            not path.is_symlink()
+            and path.is_file()
+            and path.stat().st_size == len(cover.data)
+            and path.read_bytes() == cover.data
+        ):
+            return
         tmp.write_bytes(cover.data)
         tmp.replace(path)
     except OSError:
@@ -81,7 +144,7 @@ def stage_custom(folder, cover, saved):
     store(folder, key, cover)
     for path in folder.glob("cover-" + "[0-9a-f]" * 64):
         if path.name not in {f"cover-{saved}", f"cover-{key}"}:
-            path.unlink(missing_ok=True)
+            remove_cached(path)
     return key
 
 
@@ -93,7 +156,7 @@ async def resolve(folder, url, key: CoverKey):
         try:
             return await asyncio.to_thread(stored, folder, key)
         except CoverError:
-            cache.unlink(missing_ok=True)
+            remove_cached(cache)
 
     # Only use the canonical video ID, never a client-supplied image URL or account headers.
     video = youtube_url(url)[-11:]

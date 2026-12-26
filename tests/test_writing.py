@@ -307,10 +307,15 @@ class WritingTests(unittest.IsolatedAsyncioTestCase):
         async def command(folder, *args, line):
             self.assertIn("before_dl:" + pipeline.SOURCE_PRINT, args)
             line("SOURCE " + json.dumps(SOURCE))
+            await asyncio.sleep(0)
+            poster.assert_awaited_once_with(self.folder, self.job["url"])
             (folder / "video.mkv").touch()
 
         self.extract.side_effect = command
-        with patch("app.pipeline.probe", return_value={}):
+        with (
+            patch("app.pipeline.probe", return_value={}),
+            patch("app.pipeline.covers.fetch_poster") as poster,
+        ):
             await pipeline.download(
                 self.folder, self.job, self.job.update, lambda _: None, asyncio.Future()
             )

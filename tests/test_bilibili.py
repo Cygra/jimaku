@@ -181,13 +181,12 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         key = covers.stage_custom(self.folder, covers.validate(data), None)
         path = self.endpoint + "/cover/" + key
         self.assertNotIn("content-disposition", (await self.api.get(path)).headers)
-        result = await self.api.get(path + "?download=true")
+        result = await self.api.get(path)
         self.assertEqual(result.content, data)
         self.assertEqual(result.headers["Content-Type"], "image/png")
-        self.assertTrue(result.headers["Content-Disposition"].endswith('.png"'))
         with (
-            patch("app.publication.sys.platform", "darwin"),
-            patch("app.publication.asyncio.create_subprocess_exec") as reveal,
+            patch("app.storage.sys.platform", "darwin"),
+            patch("app.storage.asyncio.create_subprocess_exec") as reveal,
         ):
             reveal.return_value.wait = AsyncMock(return_value=0)
             endpoint = self.endpoint + "/reveal"
@@ -195,9 +194,54 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
             self.queue.persist(self.job, status="running")
             self.assertEqual((await self.api.post(endpoint)).status_code, 409)
             reveal.assert_awaited_once_with("/usr/bin/open", "-R", str(self.path))
+            for _ in range(2):
+                self.assertEqual((await self.api.post(endpoint + "?cover=" + key)).status_code, 200)
+            image = self.folder / f"cover-{key}.png"
+            self.assertTrue(image.samefile(self.folder / f"cover-{key}"))
+            reveal.assert_awaited_with("/usr/bin/open", "-R", str(image))
+            covers.stage_custom(self.folder, covers.validate(self.original), None)
+            self.assertFalse(image.exists())
+            self.assertEqual(
+                (await self.api.post(endpoint + "?cover=../job.json")).status_code, 422
+            )
+            self.assertEqual((await self.api.post(endpoint + "?cover=" + key)).status_code, 409)
+            self.assertEqual(reveal.await_count, 3)
         self.assertFalse(self.requests)
         self.assertFalse(self.thumbnails)
         self.assertNotIn("bilibili", self.job)
+
+    async def test_reveal_only_local_outputs_and_keep_inline_playback(self):
+        endpoint = self.base + "/reveal"
+        (self.folder / "zh.srt").touch()
+        (self.folder / "audio.srt").symlink_to(self.path)
+        with (
+            patch("app.storage.sys.platform", "darwin"),
+            patch("app.storage.asyncio.create_subprocess_exec") as reveal,
+        ):
+            reveal.return_value.wait = AsyncMock(return_value=0)
+            for name in ("final.mp4", "zh.srt"):
+                response = await self.api.post(endpoint, params={"filename": name})
+                self.assertEqual(response.status_code, 200)
+                reveal.assert_awaited_with("/usr/bin/open", "-R", str(self.folder / name))
+            for name in ("job.json", "audio.srt", "audio.ass", "../final.mp4", "/etc/passwd"):
+                response = await self.api.post(endpoint, params={"filename": name})
+                self.assertEqual(response.status_code, 404)
+            self.assertEqual(reveal.await_count, 2)
+        video = await self.api.get(self.base + "/files/final.mp4", headers={"Range": "bytes=1-3"})
+        self.assertEqual(video.status_code, 206)
+        self.assertEqual(video.content, b"123")
+        self.assertNotIn("content-disposition", video.headers)
+        self.assertEqual((await self.api.get(self.base + "/files/zh.srt")).status_code, 404)
+
+    async def test_youtube_poster_is_small_and_independent_of_publication(self):
+        preview = "/vi/abcdefghijk/mqdefault.jpg"
+        for data in (b"bad", picture(size=(120, 90)), picture(size=(320, 180))):
+            self.responses[preview] = lambda req, data=data: httpx.Response(200, content=data)
+            await covers.fetch_poster(self.folder, self.job["url"])
+            self.assertEqual(self.queue.view(self.job)["poster"], data == picture(size=(320, 180)))
+        self.assertEqual((await self.api.get(self.base + "/poster")).content, data)
+        self.assertFalse((self.folder / "cover-youtube").exists())
+        self.assertFalse(self.requests)
 
     async def test_original_preview_fallback_and_cache(self):
         self.responses[YOUTUBE] = lambda req: httpx.Response(200, content=picture(size=(120, 90)))
@@ -387,6 +431,8 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.publish()).status_code, 409)
         review = await self.api.post(self.endpoint + "/review")
         self.assertEqual(review.json()["status"], "审核中")
+        self.assertEqual(self.job["bilibili"]["review"], review.json())
+        self.assertGreater(review.json()["at"], 0)
         types, cover, init, upload, submit, view = self.requests
         self.assertEqual(types.method, "GET")
         self.assertEqual(len(self.thumbnails), 1)
@@ -438,6 +484,34 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
     def split(self):
         self.enterContext(patch.object(bili, "SMALL_LIMIT", 9))
         self.enterContext(patch.object(bili, "PART_SIZE", 4))
+
+    async def test_failed_review_keeps_last_success_across_restart(self):
+        await self.publish()
+        await self.finish("submitted")
+        endpoint = self.endpoint + "/review"
+        result = (await self.api.post(endpoint)).json()
+        self.responses["/arcopen/fn/archive/view"] = lambda req: httpx.Response(
+            200, json={"code": 0, "data": {"resource_id": "different"}}
+        )
+        self.assertEqual((await self.api.post(endpoint)).status_code, 502)
+        restored = Queue(self.queue.root)
+        restored.restore()
+        self.assertEqual(restored.get(self.job["id"])["bilibili"]["review"], result)
+
+    async def test_open_platform_speed_counts_confirmed_parts(self):
+        self.split()
+        samples = []
+        async with self.queue.publisher.client() as client:
+            with patch("app.progress.time") as timer:
+                timer.monotonic.side_effect = (0, 1, 3, 4)
+                timer.time.return_value = 100
+                await client.upload(
+                    self.path,
+                    {"size": 10, "parts": 3, "utype": "0"},
+                    lambda **update: samples.append(update),
+                )
+        self.assertEqual([s["transfer"]["bps"] for s in samples if "transfer" in s], [4, 2, 2])
+        self.assertEqual(samples[-1]["state"], "merging")
 
     async def test_parts_retry_only_the_failed_block(self):
         self.split()

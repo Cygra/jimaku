@@ -7,7 +7,7 @@ const seasonLabel = (s) => s.title + (s.sections.length && s.sections.every(x =>
 const targetLabel = (s) => s.title + " / " + s.section_title;
 
 // Keep a saved selection visible if the account, catalogue or section has changed.
-function seasonPicker(host, initial, changed, endpoint, demo) {
+function seasonPicker(host, initial, changed, endpoint) {
   let target = initial || null, ready = !target, generation = 0;
   let clearSuggestions;
   host.closest("form").addEventListener("sourcechange", () => clearSuggestions?.());
@@ -31,7 +31,7 @@ function seasonPicker(host, initial, changed, endpoint, demo) {
     host.innerHTML = '<div class="sub">正在读取合集…</div>';
     let items;
     try {
-      items = demo ? demo.catalog : await seasonCatalog(uid);
+      items = await seasonCatalog(uid);
     } catch (e) {
       if (version !== generation || !host.isConnected) return;
       reset(true);
@@ -89,7 +89,7 @@ function seasonPicker(host, initial, changed, endpoint, demo) {
     }
     list.onchange = () => { parts(); choose(); };
     section.onchange = choose;
-    if (!demo && items.some(s => s.sections.length)) {
+    if (items.some(s => s.sections.length)) {
       $(".season-suggest", host).hidden = false;
       const button = $("#suggest-seasons", host), status = $("#season-result", host);
       let refresh = false, attempt = 0;

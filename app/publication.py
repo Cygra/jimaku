@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 from pydantic import PositiveInt
 
-from . import config, covers, pipeline, recommend, seasons, translate, writing
+from . import config, covers, pipeline, recommend, seasons, storage, translate, writing
 from .bilibili import BiliError, Client, Credentials, Draft, Rejected, plan
 from .biliup_cli import Biliup
 
@@ -71,6 +71,8 @@ class Publisher:
         if changes.get("state") in ("failed", "unknown"):
             changes["failed_at"] = record["state"]
         step = changes.get("state") or changes.get("season_state")
+        if "state" in changes and "transfer" in record:
+            changes["transfer"] = None
         if step:
             event = {"step": step, "at": time.time()}
             if "line" in changes:
@@ -367,37 +369,30 @@ async def custom_cover(request: Request, jid: str):
 
 
 @router.get("/api/jobs/{jid}/bilibili/cover/{key}")
-async def preview_cover(request: Request, jid: str, key: covers.CoverKey, download: bool = False):
+async def preview_cover(request: Request, jid: str, key: covers.CoverKey):
     q = request.app.state.queue
     q.get(jid)
     try:
         cover = await asyncio.to_thread(covers.stored, q.root / jid, key)
     except covers.CoverError as exc:
         raise HTTPException(404, str(exc)) from None
-    headers = {}
-    if download:
-        extension = "png" if cover.format == "png" else "jpg"
-        headers["Content-Disposition"] = f'attachment; filename="jimaku-{jid[:8]}.{extension}"'
-    return Response(content=cover.data, media_type=cover.mime, headers=headers)
+    return Response(content=cover.data, media_type=cover.mime)
 
 
 @router.post("/api/jobs/{jid}/bilibili/reveal")
-async def reveal_export(request: Request, jid: str):
-    """Reveal this finished local export without duplicating a large MP4."""
+async def reveal_export(request: Request, jid: str, cover: covers.CoverKey | None = None):
     q = request.app.state.queue
     job = q.get(jid)
-    video = q.root / jid / "final.mp4"
-    if job["status"] != "done" or not video.is_file():
+    folder = q.root / jid
+    if cover:
+        try:
+            path = await asyncio.to_thread(covers.for_finder, folder, cover)
+        except (covers.CoverError, OSError) as exc:
+            raise HTTPException(409, "无法定位封面，请重新选择。") from exc
+        return await storage.reveal(path)
+    if job["status"] != "done" or not (folder / "final.mp4").is_file():
         raise HTTPException(409, "成片尚未就绪，请导出完成后再试。")
-    if sys.platform != "darwin":
-        raise HTTPException(409, "当前系统请使用下载成片。")
-    try:
-        proc = await asyncio.create_subprocess_exec("/usr/bin/open", "-R", str(video))
-        if await proc.wait() == 0:
-            return {"ok": True}
-    except OSError:
-        pass
-    raise HTTPException(500, "无法在 Finder 中定位，请使用下载成片。")
+    return await storage.reveal(folder / "final.mp4")
 
 
 def check_cover(folder, draft):
@@ -529,13 +524,21 @@ async def review(request: Request, jid: str):
     job = q.get(jid)
     if state(job) != "submitted":
         raise HTTPException(409, "尚未获得稿件 ID。")
+    ensure_idle(job)
+    record = job["bilibili"]
     try:
-        if job["bilibili"].get("provider") == "biliup":
-            return await q.publisher.biliup.review(job["bilibili"])
-        async with q.publisher.client() as client:
-            return await client.review(job["bilibili"]["resource_id"])
+        if record.get("provider") == "biliup":
+            result = await q.publisher.biliup.review(record)
+        else:
+            async with q.publisher.client() as client:
+                result = await client.review(record["resource_id"])
     except BiliError as exc:
         raise HTTPException(502, str(exc)) from None
+    if q.get(jid)["bilibili"] is not record:
+        raise HTTPException(409, "稿件已更新，请重新查询。")
+    review = {**result, "at": time.time()}
+    q.publisher.update(job, review=review)
+    return review
 
 
 @router.post("/api/jobs/{jid}/bilibili/delete")

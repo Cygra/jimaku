@@ -12,20 +12,20 @@ try {
 
 function taskStatus(j) {
   const b = j.bilibili;
-  if (publishing(j)) return `<div class="state"><span class="badge running">${publicationLabel(b)}</span>
+  if (publishing(j)) return `<div class="state"><span class="badge running">${publicationLabel(b)}${b.state === "uploading" ? speedText(b.transfer) : ""}</span>
     ${transferBar(b)}</div>`;
-  const waiting = j.model === "doubao-tos" && j.stage === "transcribe";
   const state = Object.keys(j.active || {}).length > 1 ? "" : j.status === "running"
-    ? `<progress aria-label="任务进度" ${waiting ? "" : `value="${j.percent}"`} max="100"></progress>`
+    ? `<progress aria-label="任务进度" ${progressValue(j, j.stage, j.percent)} max="100"></progress>`
     : `<span class="meta">${j.status === "done" ? "耗时 " + elapsed(j.ended - j.started) : stages[j.stage] || ""}</span>`;
+  const review = b?.state === "submitted" && b.review;
   return `<div class="state">${badge(j)}${state}</div>
-    ${j.bilibili ? `<span class="publishing ${b.state === "failed" || b.state === "unknown" ? "danger" : ""}">B 站 · ${publicationLabel(j.bilibili)}</span>` : ""}`;
+    ${j.bilibili ? `<span class="publishing ${review ? reviewTone(review) : b.state === "failed" || b.state === "unknown" ? "danger" : ""}">B 站 · ${review ? html(review.status) : publicationLabel(b)}</span>` : ""}`;
 }
 
 function taskCard(j) {
   const done = j.status === "done" && j.files.includes("final.mp4");
   const action = done
-    ? `<a class="btn download" title="下载成片" aria-label="下载成片" href="${file(j, "final.mp4")}">${icon("download")}<span>下载</span></a>`
+    ? `<button class="btn locate" data-op="reveal" data-file="final.mp4" title="在 Finder 中显示成片" aria-label="在 Finder 中显示成片">${icon("folder")}<span>Finder</span></button>`
     : j.status === "done" ? '<button class="cleaned" data-op="view">成片已清理</button>'
     : active(j)
       ? `<button data-op="cancel" ${j.status === "stopping" ? "disabled" : ""}>取消</button>`
@@ -50,15 +50,33 @@ function taskCard(j) {
     <div class="actions">${action}${!active(j) && !publishing(j) ? `<button class="plain manage-local" data-op="storage" aria-label="管理本地文件" title="管理本地文件">${icon("archive")}</button>` : ""}<button class="plain more" title="查看详情" aria-label="查看详情" data-op="view">${icon("more")}</button></div>`;
 }
 
+const filters = {
+  current: j => j.status !== "done" || j.files.includes("final.mp4"),
+  working: j => active(j) || publishing(j),
+  done: j => j.status === "done" && j.files.includes("final.mp4"),
+  draft: j => j.bilibili?.state === "draft",
+  attention: j => ["failed", "cancelled"].includes(j.status) ||
+    ["failed", "unknown"].includes(j.bilibili?.state) || j.bilibili?.season_state === "pending" ||
+    (j.bilibili?.state === "submitted" && reviewTone(j.bilibili.review) === "danger"),
+  cleaned: j => j.status === "done" && !j.files.includes("final.mp4"),
+  all: () => true,
+};
 function renderTasks() {
   const q = $("#search").value.trim().toLowerCase();
-  const shown = library() ? jobs.filter(j =>
-    (j.title + " " + j.url).toLowerCase().includes(q) &&
-    (filter === "all" || filter === j.status ||
-      (filter === "working" && (active(j) || publishing(j))) ||
-      (filter === "attention" && (["failed", "cancelled"].includes(j.status) ||
-        ["failed", "unknown"].includes(j.bilibili?.state) || j.bilibili?.season_state === "pending"))))
-    : jobs.slice(0, 12);
+  const matches = library() ? jobs.filter(j =>
+    [j.title, j.url, j.bilibili?.draft?.title, j.bilibili?.bvid].join(" ").toLowerCase().includes(q)) : [];
+  const shown = library() ? matches.filter(filters[filter]) : jobs.slice(0, 12);
+  if (library()) {
+    for (const tab of document.querySelectorAll("[data-filter]")) {
+      let count = $("small", tab);
+      if (!count) {
+        count = document.createElement("small");
+        tab.append(count);
+      }
+      const number = String(matches.filter(filters[tab.dataset.filter]).length);
+      if (count.textContent !== number) count.textContent = number;
+    }
+  }
   $("#count").textContent = String(shown.length);
   taskList.setAttribute("aria-busy", "false");
 
@@ -132,7 +150,6 @@ function navigate() {
   const inLibrary = library(), jid = currentJobId(), seasons = location.hash === "#seasons";
   const page = $("#job-page"), manager = $("#seasons-page");
   if (modal.open) modal.close();
-  if (simulation && simulation.id !== jid) stopSimulation();
   if (!jid || page.dataset.id !== jid) {
     page.replaceChildren();
     page.version = "";

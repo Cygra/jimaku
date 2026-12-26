@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from functools import partial
 from uuid import uuid4
 
 import httpx
@@ -10,6 +11,7 @@ import tos
 
 from . import config, doubao
 from .doubao import DoubaoError
+from .progress import TransferRate
 from .subtitles import Cue, srt
 from .translate import save
 
@@ -47,7 +49,7 @@ def storage(cfg):
     )
 
 
-def upload(cfg, item, audio, marker):
+def upload(cfg, item, audio, marker, listener):
     client = storage(cfg)
     try:
         uploaded = client.put_object_from_file(
@@ -55,6 +57,7 @@ def upload(cfg, item, audio, marker):
             item["key"],
             str(audio),
             content_type="audio/wav",
+            data_transfer_listener=listener,
             storage_class=tos.StorageClassType.Storage_Class_Standard,
             forbid_overwrite=True,
         )
@@ -177,8 +180,19 @@ async def transcribe(audio, seconds, progress):
     }
     # Persist the random name before PUT so a crash doesn't orphan an untraceable object.
     save(marker, json.dumps(item))
+    loop = asyncio.get_running_loop()
+    rate = TransferRate()
+
+    def transferred(sent, total, chunk, event):
+        # The SDK invokes this on the PUT thread. Only the loop can mutate the job.
+        if total > 0 and chunk > 0 and (sample := rate.sample(sent)):
+            percent = min(99, sent * 100 // total)
+            sample["percent"] = percent
+            # Reserve the first 20% of the recognition stage for the upload.
+            loop.call_soon_threadsafe(partial(progress, 0.2 * percent / 100, transfer=sample))
+
     try:
-        put = asyncio.create_task(asyncio.to_thread(upload, cfg, item, audio, marker))
+        put = asyncio.create_task(asyncio.to_thread(upload, cfg, item, audio, marker, transferred))
         try:
             link = await asyncio.shield(put)
         except asyncio.CancelledError:

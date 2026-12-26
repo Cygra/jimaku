@@ -73,6 +73,30 @@ class ParallelTests(unittest.IsolatedAsyncioTestCase):
         line('DL none finished "video.f140.m4a" 100.0%')
         audio.unlink()  # yt-dlp deletes the component after merging.
 
+    async def test_download_speed_survives_overlapping_tos_and_same_percent(self):
+        from app.pipeline import download
+
+        async def command(folder, *args, line):
+            self.assertIn("%(progress.speed)s", args[args.index("--progress-template") + 1])
+            line('DL none downloading "video.f140.m4a" NA NA')
+            self.assertFalse(self.job["transfers"])
+            self.audio_event(folder, line)
+            with self.meter.stage("transcribe") as upload:
+                upload(0.10, transfer={"bps": 512, "percent": 50})
+                for speed in (1000, 2000):
+                    line(f'DL avc1 downloading "video.f137.mp4" 30.0 {speed}')
+                    self.assertEqual(self.job["transfers"]["download"]["bps"], speed)
+                    self.assertEqual(self.job["transfers"]["transcribe"]["percent"], 50)
+                upload(0.20)
+                self.assertEqual(set(self.job["transfers"]), {"download"})
+                line('DL avc1 finished "video.f137.mp4" 100.0 1000')
+                self.assertFalse(self.job["transfers"])
+            (folder / "video.mkv").touch()
+
+        with patch("app.pipeline.run", side_effect=command), self.meter.stage("download") as step:
+            await download(self.folder, self.job, self.job.update, step, asyncio.Future())
+        self.assertFalse(self.job["transfers"])
+
     async def test_starts_before_download_finishes(self):
         running = asyncio.Event()
         self.job["language"] = "ja"

@@ -44,7 +44,7 @@ function publicationSteps(b) {
       trouble ? (b.state === "unknown" ? "待核对" : failed ? "失败" : "待加入") :
       now ? "进行中" : failed ? (b.failed_at ? "未开始" : "未记录") : "等待";
     const video = key === "uploading";
-    if (video && now && b.percent != null) label = (trouble ? "失败 · " : "") + b.percent + "%";
+    if (video && now && b.percent != null) label = (trouble ? "失败 · " : "") + b.percent + "%" + (trouble ? "" : speedText(b.transfer));
     let info = "";
     if (video && (now || done) && b.total && (done || b.percent != null)) {
       const sent = done ? b.total : b.sent ?? b.total * (b.percent || 0) / 100;
@@ -62,7 +62,48 @@ function publicationSteps(b) {
   }).join("")}</ol>${duration ? `<div class="sub">本次投稿用时 ${duration}</div>` : ""}`;
 }
 
-function publicationPanel(j, demo) {
+const checkingReview = new Set();
+function reviewTone(review) {
+  if (!review) return "";
+  if (review.reason || /未通过|不通过|退回|驳回|锁定|退稿|失败|打回/.test(review.status)) return "danger";
+  return /通过|已发布|开放浏览|已开放|正常/.test(review.status) ? "approved" : "pending";
+}
+
+async function queryReview(j) {
+  if (checkingReview.has(j.id)) return;
+  checkingReview.add(j.id);
+  drawDetail();
+  try {
+    const review = await api(url(j) + "/bilibili/review", "POST");
+    // Ignore any older poll that was in flight before the review was saved.
+    ++refreshId;
+    const current = jobs.find(item => item.id === j.id);
+    if (current?.bilibili?.state === "submitted") current.bilibili.review = review;
+    if (currentJobId() === j.id) toast("审核状态已更新 · " + review.status);
+  } catch (e) {
+    if (currentJobId() === j.id) toast("查询失败 · " + e.message);
+  } finally {
+    checkingReview.delete(j.id);
+    draw();
+  }
+}
+
+function reviewPanel(j) {
+  const b = j.bilibili, result = b.review;
+  const checking = checkingReview.has(j.id);
+  return `<div id="bili-review" class="${reviewTone(result)}">
+    <div role="status">
+      <strong>${checking ? "正在查询审核状态…" : result ? html(result.status) : "尚未查询审核状态"}</strong>
+      ${result ? `<div class="sub">上次查询 · ${date(result.at)}</div>` : ""}
+    </div>
+    <button data-op="review" aria-busy="${checking}" ${checking || publishing(j) ? "disabled" : ""}>
+      ${icon("refresh")}${checking ? "查询中…" : result ? "重新查询" : "查询审核状态"}
+    </button>
+    ${result?.reason ? `<div class="review-reason">${html(result.reason)}</div>` : ""}
+  </div>`;
+}
+
+function publicationPanel(j) {
   const b = j.bilibili;
   const submitting = publishing(j);
   const canEdit = !submitting && !["armed", "submitted", "unknown"].includes(b?.state) && j.status !== "stopping";
@@ -70,36 +111,32 @@ function publicationPanel(j, demo) {
   let note = "", id = "";
   if (b?.state === "submitted") {
     if (b.provider === "biliup") {
-      id = demo ? "模拟稿件 · DEMO-001" :
-        `<a href="https://www.bilibili.com/video/${vidOf(b)}" target="_blank" rel="noreferrer">${vidOf(b)} ↗</a>`;
-      if (!submitting) buttons.push(actionButton("delete-remote", demo ? "模拟删稿" : "删除 B 站稿件", "danger plain"));
+      id = `<a href="https://www.bilibili.com/video/${vidOf(b)}" target="_blank" rel="noreferrer">${vidOf(b)} ↗</a>`;
+      if (!submitting) buttons.push(actionButton("delete-remote", "删除 B 站稿件", "danger plain"));
     } else id = html(b.resource_id);
-    if (!submitting) buttons.unshift(actionButton("review", "查询审核状态", "", "refresh"));
     note = b.season_state === "pending" ? "审核通过后可重试加入合集，无需重新投稿。" : "本地重新导出不会更新已提交的稿件。";
-    if (b.season_state === "pending" && !submitting) buttons.push(actionButton("join-season", "重试加入合集"));
+    if (b.season_state === "pending" && !submitting) buttons.unshift(actionButton("join-season", "重试加入合集"));
   } else if (b?.state === "armed") {
     buttons.push(actionButton("disarm", "取消自动投稿"));
   } else if (canEdit) {
     const cleaned = j.status === "done" && !j.files.includes("final.mp4");
     const label = cleaned ? "编辑草稿" : b?.state === "failed" ? "检查并重试" : b?.state === "draft" ? "继续编辑" : "B 站投稿";
-    buttons.push(actionButton("bilibili", demo ? "模拟投稿" : label, "primary", "send"));
+    buttons.push(actionButton("bilibili", label, "primary", "send"));
     if (cleaned) note = "本地成片已清理，重新导出后可以上传。";
     else if (b?.state === "deleted") note = "B 站稿件已删除，本地文案和文件仍保留。";
     else if (!b?.error) note = "准备封面和文案，保存本地草稿或上传至 B 站。";
   }
-  if (demo && submitting) buttons.push(actionButton("stop-demo", "停止模拟"));
-  const account = b?.provider === "official" ? "开放平台" : demo ? "模拟账号" : b?.uid ? "UID " + b.uid : "";
+  const account = b?.provider === "official" ? "开放平台" : b?.uid ? "UID " + b.uid : "";
   const info = [account, b?.draft?.only_self && "仅自己可见", id].filter(Boolean).join(" · ");
-  return `<div class="panel-heading"><h2>${icon("tv")}${demo ? "模拟投稿" : "B 站投稿"}</h2>
-    ${!demo && !submitting && j.status === "done" ? actionButton("simulate", "模拟投稿", "plain subtle", "test") : ""}</div>
-    ${demo ? `<div class="demo-note">Debug · 仅本页模拟，未连接 B 站。${actionButton("exit-demo", "退出模拟", "plain")}</div>` : ""}
-    <div class="publish-state ${b?.error ? "danger" : ""}">${b ? publicationLabel(b) : "尚未投稿"}</div>
+  return `<div class="panel-heading"><h2>${icon("tv")}B 站投稿</h2>
+    <span class="publish-state ${b?.error ? "danger" : ""}">${b ? publicationLabel(b) : "尚未投稿"}</span></div>
     ${info ? `<div class="sub">${info}</div>` : ""}
     ${b?.draft?.title ? `<p class="draft-title">${html(b.draft.title)}</p>` : ""}
+    ${b?.state === "submitted" ? reviewPanel(j) : ""}
     ${b && !["draft", "armed"].includes(b.state) ? publicationSteps(b) : ""}
-    ${b?.error ? `<div class="error">${html(b.error)}${!demo && ["submitted", "unknown"].includes(b.state) ?
+    ${b?.error ? `<div class="error">${html(b.error)}${["submitted", "unknown"].includes(b.state) ?
       ` <a href="${creatorUrl}" target="_blank" rel="noreferrer">去创作中心核对 ↗</a>` : ""}</div>` : ""}
-    <div id="bili-review" role="status" class="sub">${html(note)}</div>
+    ${note ? `<p class="sub publish-hint">${html(note)}</p>` : ""}
     ${buttons.length ? `<div class="post-actions">${buttons.join("")}</div>` : ""}`;
 }
 
@@ -112,7 +149,7 @@ function drawDetail() {
     return;
   }
   page.dataset.id = j.id;
-  const version = JSON.stringify([j.id, j.status, j.files, j.ended, j.editable, j.model, j.tos_pending, j.reusable, !!simulation]);
+  const version = JSON.stringify([j.id, j.status, j.files, j.ended, j.editable, j.model, j.tos_pending, j.reusable, j.title, j.poster, j.duration, j.resolution]);
   const done = j.status === "done";
   const video = j.files.includes("final.mp4");
   const busy = publishing(j);
@@ -127,10 +164,10 @@ function drawDetail() {
       <div class="info"><span>${date(j.queued)}</span><span>${labels[j.model]} · ${labels[j.language]} · ${labels[j.position]}</span>
         <span>${html(j.resolution)}${j.duration ? " · " + clock(j.duration) : ""}</span>
         <a href="${html(j.url)}" target="_blank" rel="noreferrer">原视频 ↗</a></div>
-      <div class="job-layout">
+      <div class="job-layout ${active(j) ? "working" : ""}">
         <div class="job-media">${media}
-          ${!done && video ? '<p class="hint">可下载的 MP4 是上一次成功导出的版本。</p>' : ""}
-          <div class="files">${j.files.map(f => `<a class="btn ${f === "final.mp4" ? "primary" : ""}" href="${file(j, f)}">${icon("download")}${files[f]}${f === "final.mp4" && j.export_size ? " · " + bytes(j.export_size) : ""}</a>`).join("")}</div>
+          ${!done && video ? '<p class="hint">当前 MP4 是上一次成功导出的版本。</p>' : ""}
+          <div class="files">${j.files.map(f => `<button class="${f === "final.mp4" ? "primary" : ""}" data-op="reveal" data-file="${f}" title="在 Finder 中显示 ${files[f]}" aria-label="在 Finder 中显示 ${files[f]}">${icon("folder")}${files[f]}${f === "final.mp4" && j.export_size ? " · " + bytes(j.export_size) : ""}</button>`).join("")}</div>
         </div>
         <aside id="bili-panel" class="surface"></aside>
         <div class="processing surface">
@@ -163,23 +200,24 @@ function drawDetail() {
       select.onchange();
     }
   }
-  $(".process-actions", page).hidden = busy || !!simulation;
+  $(".process-actions", page).hidden = busy;
   const cancel = $('[data-op="cancel"]', page);
   if (cancel) cancel.disabled = j.status === "stopping";
-  $(".job-status", page).innerHTML = badge(j);
-  $(".process-info", page).innerHTML = (j.error ? `<div class="error">${html(j.error)}</div>` : "") +
-    (j.note ? `<p class="sub">${html(j.note)}</p>` : "");
-  $(".timeline", page).innerHTML = Object.entries(stages)
+  const update = (selector, markup) => {
+    const host = $(selector, page);
+    if (host.content !== markup) {
+      host.innerHTML = markup;
+      host.content = markup;
+    }
+  };
+  update(".job-status", badge(j));
+  update(".process-info", (j.error ? `<div class="error">${html(j.error)}</div>` : "") +
+    (j.note ? `<p class="sub">${html(j.note)}</p>` : ""));
+  update(".timeline", Object.entries(stages)
     .filter(([k]) => !(k === "translate" && j.language === "ja"))
-    .map(([k,v]) => `<li><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${stageStatus(j, k)}</span>
-      ${j.active?.[k] !== undefined ? `<progress max="100" aria-label="${v}" ${k === "transcribe" && j.model === "doubao-tos" ? "" : `value="${j.active[k]}"`}></progress>` : ""}</li>`).join("");
-  const panel = $("#bili-panel", page);
-  const post = simulation ? {...j, bilibili: simulation.record} : j;
-  const content = publicationPanel(post, simulation);
-  if (panel.content !== content) {
-    panel.innerHTML = content;
-    panel.content = content;
-  }
+    .map(([k,v]) => `<li class="${j.active?.[k] !== undefined ? "in-progress" : ""}"><span>${v}${k === "encode" && j.encoder ? " · " + html(j.encoder) : ""}</span><span>${stageStatus(j, k)}</span>
+      ${j.active?.[k] !== undefined ? `<progress max="100" aria-label="${v}" ${progressValue(j, k, j.active[k])}></progress>` : ""}</li>`).join(""));
+  update("#bili-panel", publicationPanel(j));
 }
 
 function deleteDialog(j) {
@@ -218,7 +256,7 @@ async function storageDialog(j) {
   const {groups, queued} = await api(endpoint);
   const names = {
     source: ["本地原片", "再次导出时需重新下载，其他任务已复用的原片不受影响。"],
-    export: ["成片 MP4", "清理后无法播放、下载或上传，需重新导出。"],
+    export: ["成片 MP4", "清理后无法播放或上传，需重新导出。"],
     cache: ["临时音视频", "包含下载分片、提取的音频和导出中断时的临时文件。"]
   };
   openModal("管理本地文件", `<form id="clean-local">

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .bilibili import BiliError, Rejected
 from .config import ROOT
+from .progress import TransferRate
 
 BINARY = ROOT / ".venv/bin/biliup"
 TIMEOUT = 45
@@ -39,6 +40,7 @@ class TransferMeter:
         self.percent = 0
         self.sent = 0
         self.changed = time.monotonic()
+        self.rate = TransferRate()
 
     def feed(self, data):
         data = self.tail + data
@@ -57,8 +59,12 @@ class TransferMeter:
                 self.sent = sent
                 self.percent = percent
                 self.changed = now
+                sample = self.rate.sample(sent)
                 self.update(
-                    percent=percent, sent=min(sent, self.size), retransmitting=sent > self.size
+                    percent=percent,
+                    sent=min(sent, self.size),
+                    retransmitting=sent > self.size,
+                    **({"transfer": sample} if sample else {}),
                 )
 
 

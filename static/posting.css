@@ -1,0 +1,161 @@
+/* Keep the actions visible while copy and publishing settings scroll independently. */
+dialog:has(#bili-form) {
+  width: min(1160px, 96vw);
+  max-height: 95dvh;
+  overflow: hidden;
+}
+#dialog-body:has(#bili-form) { padding: 0; }
+.compose-nav { display: none; }
+#bili-form { display: flex; flex-direction: column; height: min(806px, 95dvh - 58px); }
+.compose-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(362px, 1fr);
+}
+.compose-layout > section {
+  padding: 15px 20px;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  scroll-padding-block: 14px;
+}
+.publish-pane {
+  background: #0002;
+  border-left: 1px solid var(--rule);
+  font-size: 13px;
+}
+#bili-form :is(.sub, .info) { font-size: 12px; }
+#bili-form .writing-row { gap: 4px 8px; }
+#bili-form .writing-row .plain { padding: 5px 6px; }
+#bili-form .writing-row > :last-child:not(:first-child) { margin-right: -5px; }
+#bili-form .input, #bili-form textarea { margin-top: 5px; font-size: 14px; }
+#bili-form textarea { padding: 9px 11px; height: auto; width: 100%; resize: vertical; }
+#bili-form #bili-title {
+  field-sizing: content;
+  min-height: 42px;
+  max-height: 110px;
+  resize: none;
+  font-size: 15px;
+  font-weight: 550;
+}
+#bili-form #bili-desc { min-height: 202px; line-height: 1.65; }
+#bili-form .writing-field + .writing-field { margin-top: 14px; }
+.writing-field label, .publish-pane strong { font-weight: 600; font-size: 14px; }
+.writing-field label .sub { margin-left: 5px; font-weight: 450; font-variant-numeric: tabular-nums; }
+#title-count.danger, #desc-count.danger, #bili-form .danger { color: var(--warning); }
+#title-options { display: grid; gap: 2px; }
+#title-options button {
+  display: grid;
+  grid-template-columns: 61px minmax(0, 1fr) 15px;
+  gap: 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  padding: 5px 8px;
+  line-height: 1.48;
+  font-weight: 450;
+  color: #d7d7df;
+}
+#title-options button span:first-child { font-size: 12px; white-space: nowrap; color: var(--quiet); }
+#title-options button svg { width: 15px; height: 15px; visibility: hidden; }
+#title-options button:hover { background-color: var(--ground); }
+#title-options button[aria-pressed=true] {
+  color: var(--green);
+  border-color: #70dfb632;
+  background-color: #70dfb60d;
+}
+#title-options button[aria-pressed=true] span:first-child { color: inherit; }
+#title-options button[aria-pressed=true] svg { visibility: visible; }
+#tag-options button { border-radius: 7px; font-size: 12px; padding: 4px 9px; font-weight: 500; }
+#writing-cost { color: var(--quiet); }
+#source-panel { margin-block: 6px; }
+#bili-form .intro { margin-top: 5px; }
+#bili-form .intro label, .post-flags label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 450;
+  cursor: pointer;
+}
+#bili-form input[type=checkbox] { width: 15px; height: 15px; margin: 0; }
+#template-panel .writing-row { margin-top: 8px; }
+#template-panel .writing-row button { padding: 6px 9px; font-size: 12px; }
+#template-panel .writing-row button:first-child { margin-right: 0; }
+#bili-form #prefix-preview { line-height: 1.7; background: #0002; border: 1px dashed #ffffff20; }
+#prefix-preview.blank { color: var(--quiet); }
+.cover-picker {
+  display: grid;
+  grid-template-columns: minmax(120px, .8fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+#cover-preview {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  background: #0a0a0d;
+  border-radius: 9px;
+  overflow: hidden;
+  color: var(--quiet);
+}
+#cover-preview img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+#cover-status { font-size: 12px; }
+.cover-actions { display: flex; flex-wrap: wrap; gap: 3px 8px; margin: 6px 0; }
+#cover-choose, #cover-reset { font-size: 12px; padding: 5px 8px; }
+#cover-reset { color: var(--accent); }
+#bili-form .info { gap: 5px; margin-top: 7px; }
+.posting-account {
+  margin-block: 13px;
+  padding-block: 9px;
+  border-block: 1px solid var(--rule);
+}
+.posting-account .bili-account:not([hidden]) { min-height: 40px; }
+.posting-account select { margin-bottom: 6px; }
+.posting-account .bili-account .writing-row { min-height: 28px; }
+#bili-form .posting-account .writing-row .plain { padding-inline: 4px; font-size: 12px; }
+#bili-form .posting-account .writing-row { gap: 4px; }
+.posting-account .bili-account strong { font-size: 13px; overflow-wrap: anywhere; }
+.posting-account .bili-account .sub { margin-top: 3px; color: #a4a4b0; }
+#bili-form .edit-style { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#bili-form .publish-pane > .edit-style { grid-template-columns: minmax(90px,.6fr) minmax(0,1.4fr); }
+#bili-form .edit-style label { color: var(--fg); }
+#source-link { display: block; margin-top: 5px; font-weight: 400; }
+#source-link:hover { color: var(--accent); }
+.post-flags { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 12px; }
+#manual-post { margin-top: 15px; padding-top: 12px; border-top: 1px solid var(--rule); }
+#manual-post summary:hover { color: var(--accent); }
+.manual-actions button { padding: 6px 8px; font-size: 12px; }
+#bili-form .controls {
+  margin: 0;
+  padding: 12px 20px;
+  flex-shrink: 0;
+  background: var(--paper);
+}
+#publish-note { flex: 1; min-width: 160px; margin-right: auto; }
+#dialog:has(#bili-form) #toast { bottom: 9dvh; }
+@media (max-width: 880px) {
+  .compose-nav { position: absolute; top: 0; right: 64px; height: 55px; display: flex; align-items: center; z-index: 3; }
+  .compose-nav button { font-size: 13px; padding: 8px; color: var(--accent); }
+  .compose-layout { display: block; overflow: auto; scrollbar-width: thin; scroll-behavior: smooth; }
+  .compose-layout > section { overflow: visible; padding: 13px 16px; }
+  .publish-pane { border: 0; border-top: 1px solid var(--rule); }
+  .cover-picker { grid-template-columns: minmax(100px, min(42%, 218px)) minmax(0,1fr); }
+  #bili-form .controls { padding: 10px 14px; }
+}
+@media (max-width: 640px) {
+  #bili-form { height: calc(95dvh - 60px); }
+  #bili-form .controls { gap: 6px; padding: 9px 11px; }
+  #publish-note { flex: 1 0 100%; }
+  #bili-form .controls button { flex: 1; padding-inline: 6px; }
+  .compose-layout > section { padding: 10px 12px 15px; }
+  #title-options button { grid-template-columns: 61px minmax(0,1fr) 14px; gap: 5px; }
+  #bili-form .writing-row { gap: 4px; }
+  #bili-form .writing-row .plain { padding: 5px 4px; font-size: 12px; }
+  #bili-form .intro { flex-wrap: wrap; }
+  .writing-field label, .publish-pane strong { font-size: 13px; }
+  .cover-picker { gap: 9px; }
+}

@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .config import ROOT
 from .covers import Cover, CoverKey
 from .pipeline import CommandError, probe
+from .progress import TransferRate
 
 ARCHIVE = "https://member.bilibili.com/arcopen/fn/archive/"
 UPLOAD = "https://openupos.bilivideo.com/video/v2/"
@@ -186,7 +187,7 @@ async def stream_video(video, size, update):
         current = sent * 100 // size
         if percent < current < 100:
             percent = current
-            update(percent=percent)
+            update(sent)
 
 
 ERRORS = {
@@ -273,13 +274,21 @@ class Client:
         params = {"upload_token": token}
         size = plan["size"]
         sent = 0
+        rate = TransferRate()
+
+        def report(count):
+            sample = rate.sample(count)
+            update(
+                sent=count, percent=count * 100 // size, **({"transfer": sample} if sample else {})
+            )
+
         with path.open("rb") as video:
             if os.fstat(video.fileno()).st_size != size:
                 raise BiliError("成片大小已变化，请重新检查。")
             for n in range(1, plan["parts"] + 1):
                 length = size if single else min(PART_SIZE, size - sent)
                 if single:
-                    block = stream_video(video, length, update)
+                    block = stream_video(video, length, report)
                 else:
                     # Keep just the current part available for a safe same-number retry.
                     block = await asyncio.to_thread(video.read, length)
@@ -298,7 +307,7 @@ class Client:
                     attempts=1 if single else 3,
                 )
                 sent += length
-                update(percent=sent * 100 // size)
+                report(sent)
         if not single:
             update(state="merging")
             await self.archive("POST", "video/complete", **params)

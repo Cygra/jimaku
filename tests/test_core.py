@@ -91,8 +91,8 @@ class SubtitleTests(unittest.TestCase):
             )
 
     def test_size_presets_for_creation_and_reexport(self):
-        self.assertEqual(JobSpec(url=URL).size, "large")
-        self.assertEqual(Render(lines=[]).size, "large")
+        self.assertEqual(JobSpec(url=URL).size, "small")
+        self.assertEqual(Render(lines=[]).size, "small")
         cue = Cue(0, 2000, "こんにちは", "你好")
         for size, zh, ja, band in [
             ("small", 45, 33, 116),

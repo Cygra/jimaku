@@ -133,37 +133,6 @@ figcaption {
   text-align: center;
   margin-top: 11px;
 }
-#bili-form > label:not([hidden]),
-#bili-form .writing-field,
-#bili-form .edit-style,
-#bili-form > p {
-  display: block;
-  margin: 15px 0 0;
-  font-size: 13px;
-  color: var(--soft);
-}
-#bili-form .edit-style {
-  display: flex;
-  margin-bottom: 8px;
-}
-#bili-form .edit-style label {
-  flex: 1 1 165px;
-}
-#bili-form .input,
-#bili-form textarea {
-  margin-top: 7px;
-  font-size: 14px;
-}
-#bili-form textarea {
-  width: 100%;
-  height: auto;
-  padding: 10px 13px;
-  resize: vertical;
-  color: var(--fg);
-}
-#bili-form #back {
-  margin-right: auto;
-}
 .writing-row,
 .writing-options {
   display: flex;
@@ -238,56 +207,6 @@ figcaption {
 #desc-count.danger {
   color: var(--warning);
 }
-.cover-picker {
-  display: grid;
-  grid-template-columns: 160px 1fr;
-  align-items: center;
-  gap: 14px;
-  margin-top: 16px;
-  font-size: 13px;
-  color: var(--soft);
-}
-#cover-preview {
-  aspect-ratio: 16 / 9;
-  background: var(--ground);
-  border-radius: 9px;
-  overflow: hidden;
-}
-#cover-preview img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-#cover-status {
-  margin-left: 5px;
-  font-size: 12px;
-}
-.cover-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 7px 0;
-}
-#cover-choose {
-  padding: 6px 12px;
-}
-#cover-reset {
-  color: var(--accent);
-}
-#cover-reset[hidden] {
-  display: none;
-}
-@media (max-width: 480px) {
-  .cover-picker {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-  #cover-preview {
-    width: min(100%, 240px);
-  }
-}
-
 #proofread {
   margin-top: 14px;
   padding: 14px;
@@ -541,7 +460,7 @@ dialog:has(#dialog-body > .bili-account) {
 
 /* A common surface for the player, editor, posting tools and account dialogs. */
 dialog {
-  --inset: 26px;
+  --inset: 18px;
   width: min(710px, 94vw);
   max-width: none;
   max-height: 90dvh;
@@ -550,11 +469,11 @@ dialog {
   background: var(--paper);
   color: var(--fg);
   border: 1px solid #ffffff17;
-  border-radius: 24px;
+  border-radius: 16px;
   box-shadow: 0 30px 120px #0009;
   scrollbar-width: thin;
 }
-dialog[open] { animation: reveal .32s var(--ease); }
+dialog[open] { animation: reveal .2s var(--ease); }
 dialog::backdrop {
   background: #030408aa;
   backdrop-filter: blur(14px) saturate(.84);
@@ -565,7 +484,7 @@ dialog::backdrop {
 .dialog-title {
   position: sticky;
   top: 0;
-  padding: 15px var(--inset);
+  padding: 9px var(--inset);
   background: #1b1c20ea;
   backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--rule);
@@ -587,7 +506,7 @@ dialog::backdrop {
   align-items: center;
   flex-wrap: wrap;
 }
-.settings { margin: 22px 0 12px; }
+.settings { margin: 14px 0 8px; }
 .settings label, .edit-style label, .model-switch label {
   min-width: 0;
   font-size: 13px;
@@ -605,16 +524,16 @@ video { display: block; width: 100%; max-height: 50dvh; border-radius: 13px; bac
 .process { margin-block: 16px; }
 .process summary { font-weight: 500; font-size: 13px; color: var(--soft); }
 .timeline { padding: 0; margin: 10px 0; list-style: none; }
-.timeline li { padding: 10px 0; border-bottom: 1px solid var(--rule); justify-content: space-between; }
+.timeline li { padding: 7px 0; border-bottom: 1px solid var(--rule); justify-content: space-between; }
 .timeline li span:last-child { text-align: right; font-variant-numeric: tabular-nums; color: var(--soft); }
 .encode-eta { white-space: nowrap; }
 .files { gap: 9px; }
-.files a { font-size: 13px; padding: 8px 12px; }
+.files button { font-size: 13px; padding: 7px 10px; }
 .files svg { width: 16px; height: 16px; }
 .controls {
   border-top: 1px solid var(--rule);
-  margin-top: 20px;
-  padding-top: 18px;
+  margin-top: 14px;
+  padding-top: 13px;
   justify-content: flex-end;
 }
 .controls .danger { margin-right: auto; border-color: transparent; background: none; padding-inline: 0; }
@@ -627,23 +546,7 @@ video { display: block; width: 100%; max-height: 50dvh; border-radius: 13px; bac
   white-space: pre-wrap;
   font-size: 13px;
 }
-.writing-panel, #prefix-preview { border-radius: 14px; padding: 16px; }
-#bili-form .controls {
-  position: sticky;
-  bottom: 0;
-  margin: 15px calc(-1 * var(--inset)) calc(-1 * var(--inset));
-  padding: 16px var(--inset);
-  z-index: 1;
-  background: #1b1c20f5;
-  backdrop-filter: blur(20px);
-}
-#bili-form .info:not(:empty) { margin-bottom: 15px; }
-#bili-form input, #bili-form textarea { font-size: 14px; }
-#bili-form .sub { font-size: 12px; }
-#bili-form .writing-panel + .writing-panel { margin-top: 12px; }
-#bili-form .writing-row .primary { color: #111; }
-#bili-form .writing-row .danger { color: var(--warning); }
-#season-manager li { padding-block: 15px; }
+#season-manager li { padding-block: 10px; }
 #season-manager .error { color: var(--warning); }
 #my-seasons { width: 100%; }
 #status:focus-visible, .plain:focus-visible { outline-offset: 2px; }
@@ -662,7 +565,7 @@ dialog:has(.editor) { width: min(1250px, 96vw); }
   grid-template-columns: 64px minmax(0,1fr);
   gap: 6px;
   align-items: start;
-  padding: 13px 5px;
+  padding: 8px 5px;
   border-bottom: 1px solid var(--rule);
 }
 .line:first-child { padding-top: 0; }
@@ -698,10 +601,7 @@ dialog:has(.editor) { width: min(1250px, 96vw); }
   .dialog-title h2 { font-size: 17px; }
   #dialog-body h3 { font-size: 16px; }
   .controls { gap: 7px; }
-  .controls button, .files a { padding: 8px 10px; font-size: 12px; }
-  #bili-form .controls { padding-block: 11px; }
-  #bili-form .controls button { padding-inline: 7px; }
-  #bili-form .writing-panel { padding: 12px; }
+  .controls button, .files button { padding: 8px 10px; font-size: 12px; }
   .timeline li { font-size: 12px; gap: 5px; }
   .line { grid-template-columns: 50px minmax(0,1fr); }
   .edit-style label { flex-basis: 100px; }

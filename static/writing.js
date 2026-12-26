@@ -1,7 +1,7 @@
 "use strict";
 
 // Keep generated options separate from the editable draft until the user chooses one.
-function writingTools(form, endpoint, info, draft, demo) {
+function writingTools(form, endpoint, info, draft, jobTitle) {
   const find = (selector) => form.querySelector(selector);
   const fields = form.elements;
   const suggest = find("#suggest-copy"),
@@ -33,8 +33,15 @@ function writingTools(form, endpoint, info, draft, demo) {
     const active = new Set(tags());
     for (const button of find("#tag-options").children)
       button.setAttribute("aria-pressed", String(active.has(button.textContent)));
-    for (const button of find("#title-options").children)
-      button.setAttribute("aria-pressed", String(button.textContent === fields.title.value.trim()));
+    const title = fields.title.value.trim();
+    const length = [...title].length;
+    const counter = find("#title-count");
+    counter.textContent = length + " / 79";
+    counter.classList.toggle("danger", length > 79);
+    fields.title.setCustomValidity(length > 79 ? "请将稿件标题缩短至 79 字以内。" : "");
+    for (const button of find("#title-options").children) {
+      button.setAttribute("aria-pressed", String(button.dataset.title === title));
+    }
   }
   function toggleTag(tag) {
     const items = new Set(tags());
@@ -44,16 +51,32 @@ function writingTools(form, endpoint, info, draft, demo) {
     fields.tag.value = value;
     markSelection();
   }
+  function renderTitles() {
+    const original = source?.title || jobTitle;
+    const candidates = [];
+    if (original) candidates.push(["原标题", original]);
+    for (const title of options.titles || []) candidates.push(["DeepSeek", title]);
+    const rows = candidates.map(([name, title]) => {
+      const button = choice("", () => {
+        fields.title.value = title;
+        markSelection();
+      });
+      button.dataset.title = title;
+      button.innerHTML = `<span>${name}</span><span>${html(title)}</span>${icon("check")}`;
+      return button;
+    });
+    find("#title-options").replaceChildren(...rows);
+    markSelection();
+  }
+  function syncTitle(title) {
+    if (!title || title === jobTitle || source?.title) return;
+    if (!fields.title.value && !jobTitle) fields.title.value = title;
+    jobTitle = title;
+    renderTitles();
+  };
   function renderOptions() {
-    suggest.textContent = options.titles ? "DeepSeek 换一批标题和标签" : "DeepSeek 生成标题和标签";
-    find("#title-options").replaceChildren(
-      ...(options.titles || []).map((title) =>
-        choice(title, () => {
-          fields.title.value = title;
-          markSelection();
-        }),
-      ),
-    );
+    find("#suggest-copy span").textContent = options.titles?.length ? "DeepSeek 换一批" : "DeepSeek 生成标题和标签";
+    renderTitles();
     find("#tag-options").replaceChildren(
       ...(options.tags || []).map((tag) => choice(tag, () => toggleTag(tag))),
     );
@@ -66,7 +89,7 @@ function writingTools(form, endpoint, info, draft, demo) {
     translate.textContent = options.translation ? "重新翻译" : "DeepSeek 翻译";
   }
   async function request(action) {
-    if (busy || demo) return;
+    if (busy) return;
     busy = true;
     const generating = action === "suggest";
     const status = find(generating ? "#suggest-status" : "#source-status");
@@ -77,6 +100,8 @@ function writingTools(form, endpoint, info, draft, demo) {
       : action === "translate"
         ? "正在获取并翻译原简介…"
         : "正在获取 YouTube 简介…";
+    const trigger = generating ? suggest : action === "translate" ? translate : refresh;
+    trigger.setAttribute("aria-busy", "true");
     for (const button of [suggest, translate, refresh, showSource]) button.disabled = true;
     try {
       const response = await api(
@@ -99,11 +124,16 @@ function writingTools(form, endpoint, info, draft, demo) {
       status.classList.add("danger");
       status.textContent = e.message;
     } finally {
+      trigger.removeAttribute("aria-busy");
       busy = false;
       for (const button of [suggest, translate, refresh, showSource]) button.disabled = false;
     }
   }
-  fields.tag.oninput = fields.title.oninput = markSelection;
+  fields.tag.oninput = markSelection;
+  fields.title.oninput = () => {
+    if (fields.title.value.includes("\n")) fields.title.value = fields.title.value.replace(/\n+/g, " ");
+    markSelection();
+  };
   suggest.onclick = () => request("suggest");
   translate.onclick = () => request("translate");
   refresh.onclick = () => request("source");
@@ -119,14 +149,13 @@ function writingTools(form, endpoint, info, draft, demo) {
     preview = find("#prefix-preview"),
     editor = find("#template-panel"),
     showTemplate = find("#show-template");
-  let defaultText = demo ? demo.template ?? info.template : info.template;
+  let defaultText = info.template;
   const restore = find("#load-template"), save = find("#save-template"), clear = find("#clear-template");
   function defaultNote() {
     restore.disabled = !defaultText;
     clear.hidden = !defaultText;
     save.disabled = !template.value.trim() || template.value.trim() === defaultText;
-    find("#default-note").textContent = demo ? "模拟修改只在本次演练中生效。" :
-      (defaultText ? "新稿件会自动加上默认开头。清除默认不会改动本次内容或已有草稿。" :
+    find("#default-note").textContent = (defaultText ? "新稿件会自动加上默认开头。清除默认不会改动本次内容或已有草稿。" :
       "编辑只影响本次投稿。设为默认后，新稿件会自动加上这段话。");
   }
   template.value = draft?.desc_prefix || defaultText;
@@ -151,6 +180,7 @@ function writingTools(form, endpoint, info, draft, demo) {
   function useDescription(text) {
     fields.desc.value = text;
     updateDescription();
+    toggle(showSource, sourcePanel, false);
     fields.desc.focus();
   }
   find("#use-source").onclick = () => useDescription(source.description);
@@ -167,6 +197,11 @@ function writingTools(form, endpoint, info, draft, demo) {
     updateDescription();
   };
   showTemplate.onclick = () => expand(editor.hidden);
+  const complete = find("#show-complete");
+  complete.onclick = () => {
+    toggle(complete, preview, preview.hidden);
+    if (!preview.hidden) preview.scrollIntoView({block: "nearest"});
+  };
   restore.onclick = () => {
     template.value = defaultText;
     template.oninput();
@@ -174,8 +209,7 @@ function writingTools(form, endpoint, info, draft, demo) {
   async function setDefault(text) {
     save.disabled = clear.disabled = true;
     try {
-      if (demo) demo.template = text;
-      else await api("/api/bilibili/template", "POST", {text});
+      await api("/api/bilibili/template", "POST", {text});
       defaultText = text;
       if (form.isConnected) toast(text ? "已设为新稿件的默认开头" : "已清除默认开头，本次简介保持不变");
     } catch (err) {
@@ -188,14 +222,13 @@ function writingTools(form, endpoint, info, draft, demo) {
   save.onclick = () => setDefault(template.value.trim());
   clear.onclick = () => setDefault("");
   updateDescription();
-  return prefix;
+  return {prefix, syncTitle};
 }
 
 // The same draft can be taken to the user's browser without a developer account.
 function updateExportLinks(panel, job) {
   const ready = job.status === "done" && job.files.includes("final.mp4");
   $("#manual-wait", panel).hidden = ready;
-  $("#manual-file", panel).hidden = !ready;
   const reveal = $("#manual-reveal", panel);
   if (reveal) reveal.hidden = !ready;
 }
@@ -206,13 +239,7 @@ function manualPosting(form, job, endpoint, prefix) {
     fallback = $("#manual-text", panel);
   updateExportLinks(panel, job);
   const reveal = $("#manual-reveal", panel);
-  if (reveal) reveal.onclick = async () => {
-    try {
-      await api(endpoint + "/reveal", "POST");
-    } catch (e) {
-      toast(e.message);
-    }
-  };
+  reveal.onclick = () => showInFinder(reveal, endpoint + "/reveal");
   for (const button of panel.querySelectorAll("[data-copy]")) {
     button.onclick = async () => {
       const values = {

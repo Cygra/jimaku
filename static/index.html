@@ -10,13 +10,14 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/studio.css" />
     <link rel="stylesheet" href="/pages.css" />
+    <link rel="stylesheet" href="/posting.css" />
     <script defer src="/writing.js"></script>
     <script defer src="/proofread.js"></script>
     <script defer src="/seasons.js"></script>
     <script defer src="/biliup.js"></script>
     <script defer src="/ui.js"></script>
+    <script defer src="/posting.js"></script>
     <script defer src="/details.js"></script>
-    <script defer src="/simulation.js"></script>
     <script defer src="/workspace.js"></script>
   </head>
   <body>
@@ -72,8 +73,8 @@
                 </optgroup>
               </select>
               </label>
-              <button id="open-options" class="plain" type="button" aria-haspopup="dialog">
-                <span data-icon="tune"></span>字幕设置
+              <button id="open-options" class="plain" type="button" aria-haspopup="dialog" title="字幕设置">
+                <span data-icon="tune"></span><span id="style-name"></span><span data-icon="down"></span>
               </button>
             </div>
             <div class="disclosure">
@@ -88,7 +89,7 @@
               <div class="option-content">
                 <figure>
                   <div id="preview-stage">
-                    <div id="preview" class="band large dual">
+                    <div id="preview" class="band small dual">
                       <div class="landscape"></div>
                       <div class="caption"><b>今天的晚霞真美。</b><span lang="ja">今日の夕焼けはきれいですね。</span></div>
                     </div>
@@ -115,9 +116,9 @@
                 <option value="soft">可关闭软字幕</option>
               </select></label>
                   <label>字号<select aria-label="字号" name="size" id="size">
-                <option value="small">小号</option>
+                <option value="small" selected>小号</option>
                 <option value="normal">标准</option>
-                <option value="large" selected>大号</option>
+                <option value="large">大号</option>
                 <option value="xl">特大</option>
               </select></label>
                   <label>视频编码<select aria-label="视频编码" name="encoding" id="encoding">
@@ -155,10 +156,13 @@
           </div>
         </div>
         <nav id="tabs" aria-label="筛选任务">
-          <button class="plain chosen" data-filter="all" aria-pressed="true">全部</button>
+          <button class="plain chosen" data-filter="current" aria-pressed="true" title="不含已清理成片的任务">当前任务</button>
           <button class="plain" data-filter="working">进行中</button>
           <button class="plain" data-filter="done">已完成</button>
+          <button class="plain" data-filter="draft">本地草稿</button>
           <button class="plain" data-filter="attention">需关注</button>
+          <button class="plain" data-filter="cleaned">成片已清理</button>
+          <button class="plain" data-filter="all">全部</button>
         </nav>
         <div id="list" aria-busy="true"></div>
       </section>

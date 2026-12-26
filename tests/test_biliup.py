@@ -426,6 +426,7 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post()).status_code, 409)
         review = await self.api.post(self.endpoint + "/review")
         self.assertEqual(review.json()["status"], "审核中")
+        self.assertEqual(self.job["bilibili"]["review"], review.json())
         self.assertEqual(self.calls[-1], ("video", "status", BVID))
 
     async def test_armed_export_cannot_use_another_account(self):
@@ -561,6 +562,18 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(bilibili.Rejected, "340022") as raised:
                 await self.cli.runtime.command("--yes", "video", "delete", BVID, write=True)
             self.assertNotIn(SECRET, str(raised.exception))
+
+    async def test_upload_speed_counts_retransmitted_bytes(self):
+        values = []
+        with patch("app.progress.time") as timer:
+            timer.monotonic.side_effect = (0, 1, 3)
+            timer.time.return_value = 100
+            meter = TransferMeter(2 * 1024**2, lambda **changes: values.append(changes))
+            meter.feed(b"1.00 MiB/2.00 MiB")
+            meter.feed(b"2.50 MiB/2.00 MiB")
+        self.assertEqual([v["transfer"]["bps"] for v in values], [1024**2, 768 * 1024])
+        self.assertTrue(values[-1]["retransmitting"])
+        self.assertEqual(values[-1]["sent"], 2 * 1024**2)
 
     async def test_upload_terminal_progress_is_bounded(self):
         values = []

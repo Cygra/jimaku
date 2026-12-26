@@ -203,6 +203,32 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             asr.assert_not_called()
         self.assertEqual(order, ["uploaded", "deleted"])
 
+    async def test_tos_rate_is_throttled_and_published_on_event_loop(self):
+        main_thread = threading.get_ident()
+        updates = []
+
+        def progress(fraction, **kw):
+            updates.append((threading.get_ident(), fraction, kw))
+
+        def put(*args, data_transfer_listener, **kwargs):
+            self.assertNotEqual(threading.get_ident(), main_thread)
+            for sent in (100, 500, 950):
+                data_transfer_listener(sent, 1000, 100, None)
+            return MagicMock(version_id=None)
+
+        with (
+            patch("app.progress.time") as timer,
+            patch.object(tos.TosClientV2, "put_object_from_file", side_effect=put),
+            patch("app.recording.recognize", return_value=RESULT),
+            patch("app.recording.delete"),
+        ):
+            timer.monotonic.side_effect = (0, 0.1, 1, 2)
+            timer.time.return_value = 10
+            await recording.transcribe(self.audio, 1, progress)
+        self.assertTrue(all(item[0] == main_thread for item in updates))
+        self.assertEqual([u[2]["transfer"]["bps"] for u in updates if u[2]], [500, 450])
+        self.assertEqual([round(u[1], 2) for u in updates], [0.1, 0.19, 0.2, 0.95])
+
     async def test_failed_delete_durable_marker_and_recovery(self):
         with (
             patch("app.recording.upload", return_value="signed-url"),

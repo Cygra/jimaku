@@ -1,15 +1,17 @@
 import asyncio
 import json
+import math
 import os
 import re
 import signal
 import sys
+import time
 import wave
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
-from . import doubao, recording
+from . import covers, doubao, recording
 from .config import MODELS, PATH, youtube_url
 from .progress import Progress
 from .subtitles import Cue, append_cue, layout, parse_srt, srt, vtt
@@ -180,8 +182,10 @@ async def probe(path):
 async def download(folder, job, update, progress, ready):
     tmp = folder / "fetch"
     tmp.mkdir(exist_ok=True)
+    poster = None
 
     def handle(line):
+        nonlocal poster
         if line.startswith("SOURCE "):
             try:
                 info = parse_source(line[7:])
@@ -189,10 +193,27 @@ async def download(folder, job, update, progress, ready):
                 return  # Metadata can be recovered later without interrupting the video.
             update(title=info["title"])
             save(folder / SOURCE_FILE, json.dumps(info, ensure_ascii=False))
-        if m := re.fullmatch(r'DL (\S+) (\S+) "([^"]+)"\s+([\d.]+)%', line):
-            codec, state, name, percent = m.groups()
+            if poster is None and not (folder / "poster.jpg").exists():
+                poster = asyncio.create_task(covers.fetch_poster(folder, job["url"]))
+        if m := re.fullmatch(r'DL (\S+) (\S+) "([^"]+)"\s+(\S+)(?: (\S+))?', line):
+            codec, state, name, percent, rate = m.groups()
             audio = codec == "none"
-            progress((0 if audio else 0.12) + float(percent) / 100 * (0.12 if audio else 0.85))
+            try:
+                speed = float(rate or 0)
+            except ValueError:
+                speed = 0
+            try:
+                fraction = float(percent.rstrip("%")) / 100
+            except ValueError:
+                fraction = 0
+            if not math.isfinite(fraction):
+                return
+            transfer = None
+            if state == "downloading" and math.isfinite(speed) and speed > 0:
+                transfer = {"bps": round(speed), "at": time.time()}
+            progress(
+                (0 if audio else 0.12) + fraction * (0.12 if audio else 0.85), transfer=transfer
+            )
             if (
                 audio
                 and state == "finished"
@@ -209,8 +230,7 @@ async def download(folder, job, update, progress, ready):
                 ready.set_result(early)
 
     fmt = "ba[ext=m4a]+bv[height<=1080][vcodec^=avc1]/b[height<=1080][ext=mp4]/ba+bv[height<=1080]/b[height<=1080]/ba+bv/b"
-    await run(
-        tmp,
+    args = (
         sys.executable,
         "-u",
         "-m",
@@ -226,7 +246,8 @@ async def download(folder, job, update, progress, ready):
         "--progress-delta",
         "0.8",
         "--progress-template",
-        "download:DL %(info.vcodec)s %(progress.status)s %(progress.filename)j %(progress._percent_str)s",
+        "download:DL %(info.vcodec)s %(progress.status)s %(progress.filename)j "
+        "%(progress._percent)s %(progress.speed)s",
         "--print",
         "before_dl:" + SOURCE_PRINT,
         "--socket-timeout",
@@ -244,8 +265,15 @@ async def download(folder, job, update, progress, ready):
         "-o",
         "video.%(ext)s",
         job["url"],
-        line=handle,
     )
+    try:
+        await run(tmp, *args, line=handle)
+    finally:
+        if poster:
+            # Never delay a short download or let an optional thumbnail fail it.
+            if not poster.done():
+                poster.cancel()
+            await asyncio.gather(poster, return_exceptions=True)
     source = tmp / "video.mkv"
     if not source.exists():
         raise ValueError("未获得视频，请确认链接可用且不是直播或预告。")

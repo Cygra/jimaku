@@ -39,6 +39,7 @@ class Queue:
     def persist(self, job, **changes):
         if changes.get("status") in TERMINAL:
             job.pop("encode_eta", None)
+            job.pop("transfers", None)
         if changes.get("status") in ("failed", "cancelled") and publication.state(job) == "armed":
             changes["bilibili"] = {**job["bilibili"], **publication.interrupted(job)}
         job.update(changes)
@@ -74,6 +75,7 @@ class Queue:
             note="",
             stage="",
             active={},
+            transfers={},
             intervals={},
             percent=0,
             queued=time.time(),
@@ -421,18 +423,23 @@ async def poster(jid: str):
     return FileResponse(q.root / jid / "poster.jpg", media_type="image/jpeg")
 
 
-@app.get("/api/jobs/{jid}/files/{filename}")
-async def download(jid: str, filename: str, inline: bool = False):
+@app.post("/api/jobs/{jid}/reveal")
+async def reveal(jid: str, filename: str):
     q = app.state.queue
-    job = q.get(jid)
-    if filename not in q.view(job)["files"]:
+    q.get(jid)
+    if filename not in FILES:
         raise HTTPException(404, "未生成该文件")
-    return FileResponse(
-        q.root / jid / filename,
-        filename=job["url"][-11:] + "-" + filename,
-        media_type="video/mp4" if filename == "final.mp4" else "application/octet-stream",
-        content_disposition_type="inline" if inline and filename == "final.mp4" else "attachment",
-    )
+    return await storage.reveal(q.root / jid / filename)
+
+
+@app.get("/api/jobs/{jid}/files/final.mp4")
+async def play(jid: str):
+    q = app.state.queue
+    q.get(jid)
+    path = q.root / jid / "final.mp4"
+    if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+        raise HTTPException(404, "未生成成片")
+    return FileResponse(path, media_type="video/mp4")
 
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="ui")

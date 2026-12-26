@@ -1,6 +1,8 @@
 """Local media only. Never accept arbitrary paths or follow links into another task."""
 
+import asyncio
 import shutil
+import sys
 from typing import Literal
 
 from fastapi import HTTPException
@@ -11,6 +13,21 @@ GROUPS = {
     "export": ("final.mp4",),
     "cache": ("speech.wav", "building.mp4", "early-audio", "fetch"),
 }
+
+
+async def reveal(path):
+    """Only called with a job file selected by the server."""
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "文件不存在或已被移走，请刷新后重试。")
+    if sys.platform != "darwin":
+        raise HTTPException(409, "在 Finder 中显示文件需要 macOS。")
+    try:
+        proc = await asyncio.create_subprocess_exec("/usr/bin/open", "-R", str(path))
+        if await proc.wait() == 0:
+            return {"ok": True}
+    except OSError:
+        pass
+    raise HTTPException(500, "无法打开 Finder，请检查本机任务目录。")
 
 
 class Cleanup(BaseModel):
