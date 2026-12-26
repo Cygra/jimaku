@@ -65,7 +65,7 @@ def youtube_url(value: str):
 class Style(BaseModel):
     model_config = ConfigDict(extra="forbid")
     position: Literal["band", "bottom", "top", "soft"] = "band"
-    size: Literal["normal", "large", "xl"] = "large"
+    size: Literal["small", "normal", "large", "xl"] = "large"
     encoding: Literal["fast", "hardware", "quality"] = "fast"
 
 

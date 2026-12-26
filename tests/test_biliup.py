@@ -14,6 +14,7 @@ import httpx
 from PIL import Image
 
 from app import bilibili
+from app.biliup_runtime import TransferError, TransferMeter
 from app.config import JobSpec
 from app.main import Queue, app
 
@@ -199,7 +200,7 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
         cmd = args[1] if args[0] != "--yes" else args[2]
         self.assertEqual(
             kwargs.get("write", False),
-            cmd in {"upload-cover", "upload-file", "publish", "add", "remove", "sort"},
+            cmd in {"upload-cover", "upload-file", "publish", "delete", "add", "remove", "sort"},
         )
         if cmd in self.replies:
             value = self.replies[cmd]
@@ -272,6 +273,9 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
         if cmd == "upload-cover":
             return {"cover_url": "https://archive.biliimg.com/test.jpg"}
         if cmd == "upload-file":
+            self.assertEqual(args[args.index("--chunk-size") + 1], "2M")
+            kwargs["meter"].feed(b"3 B/5 B")
+            self.assertEqual(self.job["bilibili"]["percent"], 60)
             data = {"account_mid": self.manifest_uid, "videos": [{"filename": "uploaded"}]}
             args[args.index("--output") + 1].write_text(json.dumps(data))
             return data
@@ -294,7 +298,7 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
                 "ignored": SECRET,
             }
         if cmd == "status":
-            return {"bvid": BVID, "aid": 42, "state_desc": "审核中"}
+            return {"bvid": BVID, "aid": 42, "state_desc": "审核中", "title": DRAFT["title"]}
         self.fail(f"unexpected command {args}")
 
     async def post(self, op="publish", mode="now", uid=37, **changes):
@@ -482,6 +486,101 @@ class PersonalTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(sum("publish" in a for a in self.calls), 1)
 
+    async def test_network_retry_is_limited_to_file_and_logs_steps(self):
+        self.connect()
+
+        async def fail_first(*args, **kwargs):
+            if "upload-file" in args and "tx" in args:
+                self.calls.append(args)
+                self.assertEqual(self.cli.snapshot()["activity"], "publish")
+                raise TransferError("timeout")
+            return await self.simulate(*args, **kwargs)
+
+        self.cli.runtime.command.side_effect = fail_first
+        await self.post(only_self=True)
+        record = await self.finish("submitted")
+        self.assertEqual(self.config["is_only_self"], 1)
+        self.assertEqual(record["percent"], 100)
+        self.assertEqual([e["line"] for e in record["events"] if "line" in e], ["tx", "bda2"])
+        self.assertEqual(sum("publish" in a for a in self.calls), 1)
+        self.assertEqual(sum("upload-cover" in a for a in self.calls), 1)
+        self.assertIsNone(self.cli.snapshot()["activity"])
+
+    async def test_transfer_failure_never_reaches_publish(self):
+        self.connect()
+        self.replies["upload-file"] = TransferError("unavailable")
+        await self.post()
+        record = await self.finish("failed")
+        self.assertEqual(record["failed_at"], "uploading")
+        self.assertEqual(record["attempt"], 2)
+        self.assertEqual(sum("upload-file" in a for a in self.calls), 2)
+        self.assertFalse(any("publish" in a for a in self.calls))
+
+    async def test_account_activity_is_not_an_auth_failure(self):
+        self.connect()
+        async with self.cli.using("publish"):
+            snapshot = (await self.api.get("/api/biliup")).json()
+            self.assertEqual(snapshot["activity"], "publish")
+            self.assertEqual(snapshot["account"]["uid"], 37)
+            self.assertEqual(snapshot["error"], "")
+            result = await self.api.post("/api/biliup/check")
+            self.assertEqual(result.status_code, 409)
+            self.assertIn("正在投稿", result.text)
+            self.assertNotIn("登录", result.text)
+
+    async def test_delete_bound_to_known_submission_and_verified_account(self):
+        self.connect()
+        endpoint = self.endpoint + "/delete?uid=37"
+        args = {"confirm": BVID}
+        self.assertEqual((await self.api.post(endpoint, json=args)).status_code, 409)
+        await self.post()
+        await self.finish("submitted")
+        wrong = await self.api.post(endpoint, json={"confirm": "av42"})
+        self.assertEqual(wrong.status_code, 409)
+        self.replies["status"] = {**ONLINE, "uid": 38}
+        self.assertEqual((await self.api.post(endpoint, json=args)).status_code, 409)
+        del self.replies["status"]
+        self.job["bilibili"]["draft"]["title"] = "different"
+        self.assertEqual((await self.api.post(endpoint, json=args)).status_code, 409)
+        self.job["bilibili"]["draft"]["title"] = DRAFT["title"]
+        self.assertFalse(any("delete" in a for a in self.calls))
+        receipt = {"deleted": True, "vid": "bvid=" + BVID, "aid": 42, "response": {"code": 0}}
+        self.replies["delete"] = {**receipt, "aid": 99}
+        self.assertEqual((await self.api.post(endpoint, json=args)).status_code, 409)
+        self.assertEqual(self.job["bilibili"]["state"], "submitted")
+        self.replies["delete"] = receipt
+        self.assertEqual((await self.api.post(endpoint, json=args)).json()["state"], "deleted")
+        self.assertEqual(self.calls[-1], ("--yes", "video", "delete", BVID))
+        self.assertTrue((self.folder / "final.mp4").exists())
+        self.assertEqual((await self.api.post(endpoint, json=args)).status_code, 409)
+
+    async def test_verification_required_is_sanitized(self):
+        error = {"code": "UPSTREAM_ERROR", "message": "code=340022 " + SECRET}
+        raw = json.dumps({"success": False, "error": error}).encode()
+        with patch.object(self.cli.runtime, "_run", return_value=(6, raw)):
+            with self.assertRaisesRegex(bilibili.Rejected, "340022") as raised:
+                await self.cli.runtime.command("--yes", "video", "delete", BVID, write=True)
+            self.assertNotIn(SECRET, str(raised.exception))
+
+    async def test_upload_terminal_progress_is_bounded(self):
+        values = []
+        meter = TransferMeter(2 * 1024**2, lambda **changes: values.append(changes))
+        meter.feed(b"noise 512.00 Ki")
+        meter.feed(b"B/2.00 MiB")
+        self.assertEqual(values[-1]["percent"], 25)
+        meter.feed(b" 2.52 MiB/2.00 MiB")
+        self.assertEqual(values[-1], {"percent": 99, "sent": 2 * 1024**2, "retransmitting": True})
+        self.cli.runtime.binary.write_text(f"""#!{sys.executable}
+import os, time
+assert os.isatty(2) and not os.isatty(1)
+os.write(2,b'1.00 MiB/2.00 MiB')
+time.sleep(.05)
+print('{{"success":true,"data":{{}}}}')
+""")
+        meter = TransferMeter(2 * 1024**2, lambda **changes: values.append(changes))
+        await self.cli.runtime.command("video", "upload-file", meter=meter, write=True)
+        self.assertEqual(values[-1]["percent"], 50)
+
 
 class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_cli_contract(self):
@@ -492,6 +591,8 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
         runtime = Runtime(folder)
         if not runtime.installed:
             self.skipTest("Install the optional biliup CLI to test its JSON protocol")
+        deletion = await runtime.command("--dry-run", "video", "delete", BVID)
+        self.assertEqual(deletion["preview"]["vid"], "bvid=" + BVID)
         offline = await runtime.command("auth", "status", "--offline")
         self.assertFalse(offline["logged_in"])
         video = folder / "本机测试 final.mp4"

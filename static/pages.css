@@ -1,0 +1,258 @@
+/* Shared controls for the workspace, detail pages and sheets. */
+button:not(.plain):not(:disabled), a.btn {
+  box-shadow: inset 0 1px 0 #ffffff08, 0 2px 5px #0001;
+}
+button:not(.plain):hover:not(:disabled), a.btn:hover {
+  border-color: #ffffff36;
+  box-shadow: 0 3px 12px #0002;
+}
+button.primary:not(:disabled), a.btn.primary { box-shadow: 0 2px 9px #0002; }
+button.destructive { color: #fff; background: #b73736; }
+button.destructive:hover:not(:disabled) { background: #cf4140; }
+button:disabled { pointer-events: none; }
+button.plain.subtle, .writing-row .plain, .proof-head .plain, #cover-reset {
+  border-radius: 9px;
+  padding: 6px 9px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+button.plain.subtle:hover, .writing-row .plain:hover, .proof-head .plain:hover, #cover-reset:hover {
+  background-color: #ffffff0e;
+}
+.writing-row .plain[aria-expanded=true] { text-decoration: none; background: #ffa98415; }
+.writing-row { gap: 8px; }
+.bili-account .writing-row .plain, .cover-actions .plain { color: var(--soft); }
+.bili-account .writing-row .plain:hover, .cover-actions .plain:hover { color: white; }
+.writing-row svg, .subtle svg, .season-actions svg, .crumb svg { width: 16px; height: 16px; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.publishing.danger { color: var(--warning); }
+.manage-local { width: 32px; height: 32px; border-radius: 50%; }
+.manage-local:hover { background: #ffffff17; }
+.manage-local svg { width: 17px; }
+.list .actions { gap: 4px; }
+:is(.rail,.grid) .actions .manage-local { display: none; }
+.library .grid .actions .manage-local {
+  display: inline-flex;
+  top: calc(56.25cqw + 8px);
+  right: 23px;
+}
+.library .grid .names { padding-right: 61px; }
+.cleaned { font-size: 12px; color: var(--soft); padding: 7px 10px; }
+.standalone header::before { opacity: 1; }
+.standalone main { background: radial-gradient(ellipse 75% 500px at 35% 0, #20232c99, transparent); }
+.page {
+  padding-top: calc(var(--bar) + 32px);
+  max-width: 1520px;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 1700px) { .page { margin-inline: auto; } }
+.page h1 { font-size: clamp(24px,2.3vw,35px); line-height: 1.36; letter-spacing: -.02em; }
+.page h2 { font-size: 19px; line-height: 1.35; margin: 0; display: flex; align-items: center; gap: 9px; }
+.page h2 svg { width: 23px; height: 23px; }
+.page-heading, .panel-heading, .step-title, .process-actions, .post-actions, .demo-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.page-heading { margin-bottom: 25px; }
+.page-heading p { margin-top: 7px; }
+.surface {
+  padding: clamp(18px,1.75vw,30px);
+  background: linear-gradient(140deg,#1a1b20d9,#15161be6);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  min-width: 0;
+}
+.crumb { font-size: 14px; color: var(--soft); gap: 3px; margin-bottom: 12px; }
+.crumb:hover { color: white; }
+.page .info { margin: 12px 0 24px; gap: 8px 18px; }
+.job-layout {
+  display: grid;
+  grid-template-columns: minmax(0,1.65fr) minmax(350px,1fr);
+  align-items: start;
+  grid-template-areas: "media post" "process post";
+  grid-template-rows: auto 1fr;
+  gap: 22px 30px;
+}
+.job-media { grid-area: media; min-width: 0; }
+.job-media video, .still {
+  width: 100%;
+  aspect-ratio: 16/9;
+  max-height: 55dvh;
+  border-radius: 18px;
+  background-color: #040406;
+  box-shadow: 0 12px 36px #0003;
+  object-fit: contain;
+}
+.still { display: grid; place-items: center; position: relative; overflow: hidden; }
+.still img { position: absolute; width: 100%; height: 100%; object-fit: cover; opacity: .38; }
+.still svg { width: 60px; height: 60px; opacity: .4; }
+.still span { position: absolute; bottom: 16%; font-weight: 550; }
+.job-media .files:not(:empty) { margin-top: 16px; }
+.processing { grid-area: process; }
+.process { margin: 16px 0 0; }
+.process summary:hover { color: var(--fg); }
+.process-actions, .post-actions { margin-top: 18px; justify-content: flex-start; }
+.process-actions .subtle { margin-left: auto; }
+.processing p, .model-switch { margin-top: 10px; }
+#bili-panel { grid-area: post; font-size: 14px; }
+#bili-panel .panel-heading { border-bottom: 1px solid var(--rule); padding-bottom: 16px; }
+#bili-panel .subtle { color: var(--accent); background: #ffa9840d; padding-inline: 11px; }
+#bili-panel .subtle:hover { background: #ffa9841a; }
+.publish-state { font-size: 20px; font-weight: 650; margin: 20px 0 5px; }
+.draft-title { margin-top: 10px; font-size: 14px; }
+.publish-steps { display: grid; list-style: none; margin: 22px 0 10px; padding: 0; }
+.publish-steps li {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 13px;
+  color: var(--quiet);
+  position: relative;
+  min-height: 48px;
+}
+.publish-steps li > div { padding: 2px 0 20px; }
+.publish-steps li:last-child { min-height: 24px; }
+.publish-steps li:last-child > div { padding-bottom: 5px; }
+.publish-steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  width: 1px;
+  left: 12px;
+  top: 26px;
+  bottom: 2px;
+  background: var(--rule);
+}
+.step-index {
+  background: #ffffff08;
+  box-shadow: inset 0 0 0 1px var(--rule);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 650;
+}
+.step-index svg { width: 15px; height: 15px; }
+.step-title { font-weight: 550; }
+.step-title span { font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 450; }
+.publish-steps .complete, .publish-steps .current { color: var(--fg); }
+.complete .step-index { color: var(--green); background: #70dfb618; box-shadow: none; }
+.complete .step-title span { color: var(--soft); }
+.current .step-index { color: #121215; background: var(--accent); }
+.current .step-title span { color: var(--accent); font-weight: 650; }
+.publish-steps .problem { color: var(--warning); }
+.problem .step-index { background: #ff8e8318; box-shadow: none; }
+.publish-steps progress { margin: 11px 0 8px; height: 6px; }
+.publish-steps .sub, #bili-review:not(:empty) { margin-top: 7px; line-height: 1.65; }
+.publish-steps .sub { font-size: 12px; }
+.post-actions .danger { margin-left: auto; padding: 9px; }
+.demo-note, .demo-options {
+  margin-top: 12px;
+  color: #a5daff;
+  font-size: 13px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #548bff1c;
+}
+.demo-note button { color: inherit; text-decoration: underline; text-underline-offset: 4px; }
+.demo-options { margin: 0 0 15px; }
+.demo-options label { display: block; margin-top: 8px; }
+dialog:has(#bili-form) { width: min(760px,94vw); }
+#bili-form .intro { margin: 12px 0 16px; }
+#bili-form .writing-field, #bili-form > label:not([hidden]), #bili-form .edit-style { margin-top: 20px; }
+#bili-form .writing-field label, #bili-form .edit-style label { color: var(--fg); font-weight: 550; }
+#bili-form .body-label { display: block; margin: 0 0 5px; }
+#template-panel .writing-row, #bili-form .preview-heading { margin-top: 12px; }
+#template-panel .writing-row button { padding: 6px 10px; font-size: 12px; }
+#template-panel .writing-row button:first-child { margin-right: 0; }
+#bili-form #prefix-preview { line-height: 1.7; padding: 14px; background: #0002; border: 1px dashed #ffffff20; }
+#prefix-preview.blank { color: var(--quiet); }
+#bili-form .writing-panel summary { color: var(--fg); }
+#bili-form .bili-account { margin-bottom: 12px; }
+dialog:has(#clean-local, #delete-remote) { width: min(570px,94vw); }
+#delete-remote .input { margin-top: 8px; }
+.file-group {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+}
+.file-group:has(:disabled) { opacity: .55; cursor: default; }
+.file-group small, .season-list small { display: block; font-size: 12px; color: var(--soft); margin-top: 4px; font-weight: 400; }
+.file-group input { width: 16px; height: 16px; margin: 0; }
+.file-group > span:last-child { font-variant-numeric: tabular-nums; font-size: 13px; }
+#clean-local .writing-row, #clean-local details { margin-top: 20px; }
+#clean-local details { padding-top: 18px; border-top: 1px solid var(--rule); }
+#clean-local details p { margin: 12px 0; }
+#season-manager fieldset {
+  display: grid;
+  grid-template-columns: minmax(245px, .38fr) minmax(0,1fr);
+  align-items: start;
+  gap: 22px;
+}
+.season-rail { position: sticky; top: calc(var(--bar) + 12px); }
+.season-rail > .input { margin: 12px 0; }
+.season-rail > p { margin-top: 14px; font-size: 12px; }
+.season-list { display: grid; gap: 5px; max-height: 52dvh; overflow-y: auto; scrollbar-width: thin; }
+.season-list button { width: 100%; white-space: normal; text-align: left; padding: 12px; justify-content: space-between; }
+.season-list button span { min-width: 0; }
+.season-list button:hover { background: var(--ground); }
+.season-list [aria-pressed=true] { background: #ffffff12; color: var(--fg); }
+.season-list button:not([aria-pressed=true]) svg { opacity: 0; }
+.season-main .edit-style { margin-bottom: 18px; justify-content: space-between; }
+#season-manager .season-main h2 { flex: 1 1 220px; font-size: 23px; }
+.season-main .edit-style label { max-width: 230px; }
+.season-main .season-select { display: none; }
+.season-main .edit-style label:last-child { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.season-main .edit-style select { margin: 0; }
+.season-actions button { border-radius: 9px; }
+#season-manager .season-actions button { width: 34px; height: 34px; padding: 0; }
+#season-manager .season-actions .danger { padding: 5px 10px; width: auto; }
+.season-main li:hover { background: #ffffff03; }
+@media (min-width: 751px) and (max-width: 1030px) {
+  .list .actions .btn span { display: none; }
+  .list .actions .btn { padding: 6px; }
+  .list .actions .cleaned { white-space: normal; }
+}
+@media (max-width: 950px) {
+  .job-layout { grid-template-columns: minmax(0,1fr); grid-template-areas: "media" "post" "process"; }
+  #season-manager fieldset { grid-template-columns: minmax(0,1fr); }
+  .season-rail { position: static; padding: 10px 18px; }
+  .season-rail .input, .season-list, .season-rail > p, .season-main .edit-style h2 { display: none; }
+  .season-main .season-select { display: block; }
+  .season-main .edit-style label, .season-main .edit-style label:last-child { display: block; max-width: none; }
+  .season-main .edit-style select { margin-top: 6px; }
+}
+@media (max-width: 750px) {
+  .page { padding-top: calc(var(--bar) + 19px); }
+  .page h1 { font-size: 22px; }
+  .page-heading .primary { font-size: 12px; padding: 8px 12px; }
+  .job-layout, #season-manager fieldset { gap: 14px; }
+  .list .actions .cleaned { white-space: normal; }
+  .list .actions .more { display: none; }
+  .page .info { margin: 9px 0 15px; font-size: 12px; }
+  .job-media .files a { padding: 6px 9px; font-size: 12px; }
+  .job-media .files { gap: 7px; margin-bottom: 5px; }
+  .page h2 { font-size: 17px; }
+  .surface { border-radius: 16px; }
+  .process-actions .subtle { margin-left: 0; }
+  .post-actions .danger { margin-left: 0; }
+  #bili-form .writing-row { gap: 5px; }
+  #bili-form .controls button { flex: 1; }
+  .writing-row .plain { font-size: 12px; padding: 6px; }
+  .season-main .writing-row button { padding: 7px 8px; font-size: 12px; }
+}
+@media (max-width: 520px) {
+  .library .grid .actions .manage-local { display: none; }
+  .library .grid .names { padding-right: 25px; }
+  .season-main .writing-row strong { flex-basis: 100%; }
+  .season-add button { padding: 6px 10px; }
+  .season-main .edit-style { display: grid; grid-template-columns: 1fr; }
+}

@@ -131,15 +131,13 @@ def split_text(text, n):
     return parts + [text]
 
 
+# The style preview in static/studio.css uses the same scale factors.
+SIZE_SCALE = {"small": 0.66, "normal": 0.77, "large": 0.90, "xl": 1.05}
+
+
 def layout(cues, w, h, lang, size, position):
     # Explicit middle anchors, so the height of either script never moves the other.
-    main = max(
-        10,
-        round(
-            min(w / (17 if h > w else 28), h / 15.5)
-            * {"normal": 0.86, "large": 1, "xl": 1.17}[size]
-        ),
-    )
+    main = max(10, round(min(w / (17 if h > w else 28), h / 15.5) * SIZE_SCALE[size]))
     sub = round(main * 0.74) if lang == "dual" else main
     box = math.ceil((main * 1.7 + (sub * 1.17 if lang == "dual" else 0)) / 2) * 2
     extra = box if position == "band" else 0

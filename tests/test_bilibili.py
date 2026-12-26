@@ -322,9 +322,62 @@ class PublicationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(bili.BiliError):
                 await bili.plan(self.path)
         self.path.unlink()
-        await self.publish()
-        await self.finish("failed")
+        response = await self.publish()
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn("bilibili", self.job)
         self.assertFalse(self.requests)
+
+    async def test_media_cleanup_keeps_shared_files_and_draft(self):
+        await self.api.post(self.endpoint + "/draft", json=DRAFT)
+        source = self.folder / "source.mkv"
+        source.write_bytes(b"original")
+        other = self.queue.root / "shared.mkv"
+        other.hardlink_to(source)
+        for name in ["lines.json", "cover-youtube", "poster.jpg", "audio.srt", "source-info.json"]:
+            (self.folder / name).write_bytes(b"kept")
+        (self.folder / "fetch").mkdir()
+        (self.folder / "fetch/video.part").write_bytes(b"incomplete")
+        (self.folder / "speech.wav").symlink_to(other)
+        endpoint = self.base + "/storage"
+        inventory = (await self.api.get(endpoint)).json()
+        self.assertEqual(inventory["groups"]["source"]["shared"], 8)
+        self.assertEqual(inventory["groups"]["cache"]["size"], 10)
+        payload = {"queued": self.job["queued"], "groups": ["source", "cache"]}
+        result = (await self.api.post(endpoint, json=payload)).json()
+        self.assertFalse(result["reusable"])
+        self.assertTrue(result["editable"])
+        self.assertIn("final.mp4", result["files"])
+        self.assertFalse((self.folder / "fetch/video.part").exists())
+        self.assertFalse(source.exists())
+        self.assertEqual(other.read_bytes(), b"original")
+        self.assertTrue((self.folder / "speech.wav").is_symlink())
+        payload["groups"] = ["export"]
+        result = (await self.api.post(endpoint, json=payload)).json()
+        self.assertNotIn("final.mp4", result["files"])
+        self.assertIn("audio.srt", result["files"])
+        self.assertEqual(result["export_size"], 0)
+        self.assertEqual(result["bilibili"]["state"], "draft")
+        self.assertTrue(result["poster"])
+        self.assertTrue((self.folder / "cover-youtube").is_file())
+        self.assertIn("清理", (await self.api.get(self.endpoint)).json()["error"])
+        self.assertEqual((await self.api.delete(self.base)).status_code, 200)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(other.read_bytes(), b"original")
+
+    async def test_cleanup_rejects_paths_busy_and_stale_requests(self):
+        endpoint = self.base + "/storage"
+        payload = {"queued": self.job["queued"], "groups": ["export"]}
+        for bad in ([], ["job.json"], ["../biliup/cookies.json"]):
+            reply = await self.api.post(endpoint, json={**payload, "groups": bad})
+            self.assertEqual(reply.status_code, 422)
+        self.assertEqual((await self.api.delete(self.base + "?queued=0")).status_code, 409)
+        reply = await self.api.post(endpoint, json={**payload, "queued": 0})
+        self.assertEqual(reply.status_code, 409)
+        for phase in ("waiting", "uploading", "submitting", "armed"):
+            self.job["bilibili"] = {"state": phase}
+            self.assertEqual((await self.api.post(endpoint, json=payload)).status_code, 409)
+            self.assertEqual((await self.api.delete(self.base)).status_code, 409)
+        self.assertTrue(self.path.is_file())
 
     async def test_single_upload_and_review(self):
         with self.assertLogs("httpx", level="INFO") as logs:

@@ -1,32 +1,72 @@
-#preview {
+#preview-stage {
   position: relative;
   overflow: hidden;
+  container-type: size;
+  width: 100%;
+  aspect-ratio: clamp(1, 1 / var(--source-height), 1.55);
+  max-height: max(320px, 45dvh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 12px;
+  background: #090a0d;
   color: white;
-  background: #050507;
+}
+#preview-stage.tall { --columns: 17; }
+#preview {
+  /* Like layout(), scale to the source width, cap by height, then add the band. */
+  --scale: 0.90;
+  --font-width: calc(var(--scale) * min(1 / var(--columns, 28), var(--source-height) / 15.5));
+  --box: 1.7;
+  --band: 0;
+  --frame-height: calc(var(--source-height) + var(--band));
+  position: relative;
+  width: min(100%, calc(100cqh / var(--frame-height)));
+  overflow: hidden;
+  background: #10151e;
   container-type: inline-size;
-  box-shadow: 0 2px 6px #20292f0c;
-  aspect-ratio: 1.55;
+  aspect-ratio: 1 / var(--frame-height);
   display: flex;
   flex-direction: column;
 }
+#preview.small { --scale: 0.66; }
+#preview.normal { --scale: 0.77; }
+#preview.xl { --scale: 1.05; }
+#preview.dual { --box: calc(1.7 + 0.74 * 1.17); }
+#preview.band { --band: calc(var(--box) * var(--font-width)); }
 .landscape {
   background: 76% center/cover url(/shonan.webp);
   flex: 1;
 }
-.legend {
+.legend, #fullscreen-preview {
   position: absolute;
-  left: 12px;
-  top: 12px;
-  line-height: 1;
-  padding: 6px 9px;
-  font-size: 11px;
-  background: #0c1a2c75;
-  border-radius: 5px;
+  top: 10px;
+  background: #0a0b0e80;
+  backdrop-filter: blur(8px);
+}
+.legend {
+  left: 10px;
+  display: flex;
+  align-items: center;
+  padding-left: 10px;
+  font-size: 12px;
+  border-radius: 10px;
+}
+#preview-ratio {
+  margin: 0 0 0 7px;
+  width: auto;
+  field-sizing: content;
+  height: 36px;
+  padding: 0 26px 0 9px;
+  background-position: right 9px center;
+  font-variant-numeric: tabular-nums;
+  border-radius: 0 10px 10px 0;
 }
 .caption {
-  font-size: 4cqw;
-  line-height: 1.38;
+  --size: calc(100cqw * var(--font-width));
+  /* libass sizes Hiragino by its line metrics. Its em is about 80% of that height. */
+  font: bold calc(var(--size) * 0.8) / 1.4 "Hiragino Sans GB", sans-serif;
+  height: calc(var(--box) * var(--size));
   display: grid;
   justify-items: center;
   align-content: center;
@@ -34,65 +74,64 @@
   left: 0;
   right: 0;
 }
-.normal .caption {
-  font-size: 3.45cqw;
-}
-.xl .caption {
-  font-size: 4.6cqw;
-}
 .caption span {
-  font-size: 0.75em;
-  color: #e1e6ed;
-}
-.band .caption {
-  padding: 0.39em 0 0.46em;
+  font-family: "Hiragino Sans", sans-serif;
 }
 .ja .caption b,
 .zh .caption span {
   display: none;
 }
-.ja .caption span {
-  font-size: 1em;
+.dual .caption span {
+  font-size: 0.74em;
+  font-weight: normal;
+  color: #d5dfe7;
 }
 #preview:not(.band) .caption {
   position: absolute;
-  bottom: 7%;
-  text-shadow:
-    0 1px 3px #000,
-    0 0 4px #000;
+  bottom: 3.5%;
+  text-shadow: 0.04em 0.04em 0.07em #000;
+}
+#preview:is(.top, .bottom) .caption > * {
+  -webkit-text-stroke: 0.16em #0a0c0f;
+  paint-order: stroke fill;
 }
 #preview.top .caption {
-  top: 9%;
+  top: 3.5%;
   bottom: auto;
 }
-.top .legend {
+#fullscreen-preview { right: 10px; }
+#fullscreen-preview:hover { background: #0a0b0ec9; }
+#preview.top ~ :is(.legend, #fullscreen-preview) {
   top: auto;
-  bottom: 12px;
+  bottom: 10px;
 }
 #preview.soft .caption {
   background: #0009;
+  height: auto;
   left: 17%;
   right: 17%;
   padding: 3px;
   font-size: 3.6cqw;
 }
+#options.previewing {
+  --inset: 0;
+  width: 100%;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+}
+#options.previewing :is(.dialog-title, .option-content > :not(figure), figcaption) {
+  display: none;
+}
+#options.previewing #preview-stage {
+  height: 100dvh;
+  max-height: none;
+  border-radius: 0;
+  background: black;
+}
 figcaption {
   text-align: center;
   margin-top: 11px;
-}
-#bili-panel {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-top: 20px;
-  padding: 14px;
-  border-radius: 10px;
-  background: var(--ground);
-  font-size: 13px;
-}
-#bili-panel .sub {
-  margin-top: 3px;
 }
 #bili-form > label:not([hidden]),
 #bili-form .writing-field,
@@ -490,13 +529,6 @@ dialog:has(#dialog-body > .bili-account) {
   color: var(--warning);
   font-size: 13px;
 }
-#bili-panel {
-  flex-wrap: wrap;
-}
-#bili-panel > div {
-  flex: 1 1 240px;
-  overflow-wrap: anywhere;
-}
 @media (max-width: 535px) {
   #season-manager li {
     grid-template-columns: 20px minmax(0, 1fr);
@@ -570,15 +602,6 @@ dialog::backdrop {
 .info { color: var(--soft); font-size: 13px; }
 .info a { color: var(--accent); }
 video { display: block; width: 100%; max-height: 50dvh; border-radius: 13px; background-color: #000; }
-dialog:has(.task-detail video) { width: min(900px,94vw); }
-.task-detail video {
-  margin: calc(-1 * var(--inset)) calc(-1 * var(--inset)) var(--inset);
-  width: calc(100% + 2 * var(--inset));
-  border-radius: 0;
-  object-fit: contain;
-  aspect-ratio: 16/9;
-  max-height: 45dvh;
-}
 .process { margin-block: 16px; }
 .process summary { font-weight: 500; font-size: 13px; color: var(--soft); }
 .timeline { padding: 0; margin: 10px 0; list-style: none; }
@@ -604,10 +627,7 @@ dialog:has(.task-detail video) { width: min(900px,94vw); }
   white-space: pre-wrap;
   font-size: 13px;
 }
-#bili-panel, .writing-panel, #prefix-preview { border-radius: 14px; padding: 16px; }
-#bili-panel { margin-top: 20px; }
-#bili-panel strong { font-size: 14px; }
-#bili-panel [data-op=bilibili] { background: #fff; color: #16161a; }
+.writing-panel, #prefix-preview { border-radius: 14px; padding: 16px; }
 #bili-form .controls {
   position: sticky;
   bottom: 0;
@@ -681,7 +701,7 @@ dialog:has(.editor) { width: min(1250px, 96vw); }
   .controls button, .files a { padding: 8px 10px; font-size: 12px; }
   #bili-form .controls { padding-block: 11px; }
   #bili-form .controls button { padding-inline: 7px; }
-  #bili-form .writing-panel, #bili-panel { padding: 12px; }
+  #bili-form .writing-panel { padding: 12px; }
   .timeline li { font-size: 12px; gap: 5px; }
   .line { grid-template-columns: 50px minmax(0,1fr); }
   .edit-style label { flex-basis: 100px; }

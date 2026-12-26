@@ -7,7 +7,7 @@ const seasonLabel = (s) => s.title + (s.sections.length && s.sections.every(x =>
 const targetLabel = (s) => s.title + " / " + s.section_title;
 
 // Keep a saved selection visible if the account, catalogue or section has changed.
-function seasonPicker(host, initial, changed, endpoint) {
+function seasonPicker(host, initial, changed, endpoint, demo) {
   let target = initial || null, ready = !target, generation = 0;
   let clearSuggestions;
   host.closest("form").addEventListener("sourcechange", () => clearSuggestions?.());
@@ -31,7 +31,7 @@ function seasonPicker(host, initial, changed, endpoint) {
     host.innerHTML = '<div class="sub">正在读取合集…</div>';
     let items;
     try {
-      items = await seasonCatalog(uid);
+      items = demo ? demo.catalog : await seasonCatalog(uid);
     } catch (e) {
       if (version !== generation || !host.isConnected) return;
       reset(true);
@@ -89,7 +89,7 @@ function seasonPicker(host, initial, changed, endpoint) {
     }
     list.onchange = () => { parts(); choose(); };
     section.onchange = choose;
-    if (items.some(s => s.sections.length)) {
+    if (!demo && items.some(s => s.sections.length)) {
       $(".season-suggest", host).hidden = false;
       const button = $("#suggest-seasons", host), status = $("#season-result", host);
       let refresh = false, attempt = 0;
@@ -162,19 +162,36 @@ function seasonPicker(host, initial, changed, endpoint) {
   return { reset, load, value: () => target, ready: () => ready };
 }
 
-function showSeasons(account) {
+function seasonsPage(page) {
+  page.innerHTML = `<div class="page-heading">
+    <div><h1>我的合集</h1><p class="sub" id="season-summary">管理自己投稿的 B 站合集和小节</p></div>
+    <a class="btn primary" href="https://member.bilibili.com/platform/upload-manager/ep" target="_blank" rel="noreferrer">${icon("plus")}去创作中心新建</a>
+  </div>
+  <div class="bili-account surface"></div><div id="season-manager"></div>`;
+  const panel = $(".bili-account", page);
+  biliupAccount(panel, account => {
+    panel.hidden = !!account;
+    if (account) showSeasons(account, $("#season-manager", page));
+  });
+}
+
+function showSeasons(account, manager) {
   const uid = account.uid;
-  openModal("我的合集", `<div id="season-manager">
-    <div class="writing-row"><button type="button" class="plain" data-back>‹ 返回 B 站账号</button>
-      <span class="sub">${html(account.nickname)} · UID ${uid}</span>
-      <button type="button" class="plain" data-reload>刷新</button></div>
-    <div role="status" class="season-message sub"></div>
-    <fieldset>
-      <div class="edit-style"><label>合集<select name="season_id"></select></label>
-        <label>小节<select name="section_id"></select></label></div>
+  manager.innerHTML = `<fieldset>
+    <aside class="season-rail surface">
+      <div class="writing-row"><strong>全部合集</strong>
+        <button type="button" class="plain" data-reload>${icon("refresh")}刷新</button></div>
+      <label class="input">${icon("search")}<input type="search" aria-label="搜索合集" placeholder="搜索合集"></label>
+      <div class="season-list"></div>
+      <p class="sub">新建合集或小节后，点刷新同步到这里。</p>
+    </aside>
+    <section class="season-main surface">
+      <div class="edit-style"><label class="season-select">合集<select name="season_id"></select></label>
+        <h2></h2><label>小节<select name="section_id"></select></label></div>
+      <div role="status" class="season-message sub"></div>
       <div class="season-body"></div>
-    </fieldset>
-  </div>`);
+    </section>
+    </fieldset>`;
   const root = $("#season-manager"), content = $(".season-body", root),
     list = $("[name=season_id]", root), part = $("[name=section_id]", root),
     reload = $("[data-reload]", root), message = $(".season-message", root);
@@ -182,7 +199,22 @@ function showSeasons(account) {
   const dirty = () => order.some((e, i) => e.id !== previous[i]);
   const section = () => season.sections.find(p => p.id === Number(part.value));
   const discard = () => !order || !dirty() || confirm("放弃未保存的排序？");
-  $("[data-back]", root).onclick = () => { if (discard()) showBiliupAccount(); };
+  const search = $("input[type=search]", root), rail = $(".season-list", root);
+  const summary = $("#season-summary");
+  function renderRail() {
+    const query = search.value.trim().toLowerCase();
+    const shown = (items || []).filter(item => item.title.toLowerCase().includes(query));
+    rail.innerHTML = shown.map(item => `<button class="plain" data-season="${item.id}" aria-pressed="${item.id === Number(list.value)}">
+      <span>${html(item.title)}<small>${item.sections.length} 个小节</small></span>${icon("right")}</button>`).join("") ||
+      `<p class="sub">${query ? "没有匹配的合集" : "暂无合集"}</p>`;
+  }
+  search.oninput = renderRail;
+  rail.onclick = e => {
+    const id = e.target.closest("[data-season]")?.dataset.season;
+    if (!id || list.value === id) return;
+    list.value = id;
+    list.onchange();
+  };
   function status(text, error = false) {
     message.textContent = text;
     message.classList.toggle("error", error);
@@ -206,8 +238,8 @@ function showSeasons(account) {
         <div><a href="https://www.bilibili.com/video/${vid}" target="_blank" rel="noreferrer">${html(e.title)}</a>
           <div class="sub">${vid}</div></div>
         <div class="season-actions">
-          <button data-move="-1" aria-label="第 ${i + 1} 条上移" ${!i ? "disabled" : ""}>↑</button>
-          <button data-move="1" aria-label="第 ${i + 1} 条下移" ${i === order.length - 1 ? "disabled" : ""}>↓</button>
+          <button data-move="-1" aria-label="第 ${i + 1} 条上移" ${!i ? "disabled" : ""}>${icon("up")}</button>
+          <button data-move="1" aria-label="第 ${i + 1} 条下移" ${i === order.length - 1 ? "disabled" : ""}>${icon("down")}</button>
           <button class="plain danger" data-remove ${changed ? "disabled" : ""}>移出</button>
         </div></li>`;
     }).join("");
@@ -236,6 +268,7 @@ function showSeasons(account) {
   }
   function display(data, wanted) {
     season = data;
+    $("h2", root).textContent = season.title;
     part.replaceChildren();
     for (const p of season.sections) {
       part.add(new Option(p.title + " · " + p.episodes.length, p.id));
@@ -244,19 +277,23 @@ function showSeasons(account) {
     const info = items.find(s => s.id === season.id);
     info.sections = season.sections.map(p => ({count: p.episodes.length}));
     list.selectedOptions[0].textContent = seasonLabel(info);
+    renderRail();
     render();
   }
   async function load(catalog) {
     const old = Number(list.value), wanted = Number(part.value);
     order = season = null;
+    $("h2", root).textContent = "";
     part.replaceChildren();
     content.replaceChildren();
     if (catalog) {
       items = await seasonCatalog(uid);
+      summary.textContent = [account.nickname, "UID " + uid, items.length + " 个合集"].filter(Boolean).join(" · ");
       list.replaceChildren();
       for (const s of items) list.add(new Option(seasonLabel(s), s.id));
       if (items.some(s => s.id === old)) list.value = old;
     }
+    renderRail();
     if (!list.value) return status("还没有合集，请先在 B 站创作中心创建。");
     display(await api(seasonApi + "/" + list.value + "?uid=" + uid, "POST"), wanted);
     status("");
@@ -267,6 +304,7 @@ function showSeasons(account) {
     else busy("正在读取小节…", () => load(false));
   };
   part.onchange = () => {
+    if (!season) return;
     if (discard()) render();
     else part.value = currentPart;
   };

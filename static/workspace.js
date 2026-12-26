@@ -3,6 +3,7 @@
 // The browser history owns navigation. Filters and the library layout survive a
 // trip back to the creation screen, where the latest tasks are always visible.
 const taskList = $("#list");
+const currentJobId = () => /^#job\/([a-zA-Z0-9_-]+)$/.exec(location.hash)?.[1];
 const library = () => location.hash === "#library";
 let layout = "list";
 try {
@@ -10,18 +11,22 @@ try {
 } catch { /* Private browsing can disable local storage. */ }
 
 function taskStatus(j) {
+  const b = j.bilibili;
+  if (publishing(j)) return `<div class="state"><span class="badge running">${publicationLabel(b)}</span>
+    ${transferBar(b)}</div>`;
   const waiting = j.model === "doubao-tos" && j.stage === "transcribe";
   const state = Object.keys(j.active || {}).length > 1 ? "" : j.status === "running"
     ? `<progress aria-label="任务进度" ${waiting ? "" : `value="${j.percent}"`} max="100"></progress>`
     : `<span class="meta">${j.status === "done" ? "耗时 " + elapsed(j.ended - j.started) : stages[j.stage] || ""}</span>`;
   return `<div class="state">${badge(j)}${state}</div>
-    ${j.bilibili ? `<span class="publishing">B 站 · ${publicationLabel(j.bilibili)}</span>` : ""}`;
+    ${j.bilibili ? `<span class="publishing ${b.state === "failed" || b.state === "unknown" ? "danger" : ""}">B 站 · ${publicationLabel(j.bilibili)}</span>` : ""}`;
 }
 
 function taskCard(j) {
-  const done = j.status === "done";
+  const done = j.status === "done" && j.files.includes("final.mp4");
   const action = done
     ? `<a class="btn download" title="下载成片" aria-label="下载成片" href="${file(j, "final.mp4")}">${icon("download")}<span>下载</span></a>`
+    : j.status === "done" ? '<button class="cleaned" data-op="view">成片已清理</button>'
     : active(j)
       ? `<button data-op="cancel" ${j.status === "stopping" ? "disabled" : ""}>取消</button>`
       : '<button data-op="retry">重试</button>';
@@ -42,7 +47,7 @@ function taskCard(j) {
     <div class="params">${labels[j.language]}<span class="meta">${labels[j.model]} · ${labels[j.position]}</span></div>
     <span class="card-info" title="${meta}">${labels[j.language]} · ${labels[j.model]}</span>
     <div class="activity"></div>
-    <div class="actions">${action}<button class="plain more" title="查看详情" aria-label="查看详情" data-op="view">${icon("more")}</button></div>`;
+    <div class="actions">${action}${!active(j) && !publishing(j) ? `<button class="plain manage-local" data-op="storage" aria-label="管理本地文件" title="管理本地文件">${icon("archive")}</button>` : ""}<button class="plain more" title="查看详情" aria-label="查看详情" data-op="view">${icon("more")}</button></div>`;
 }
 
 function renderTasks() {
@@ -64,7 +69,7 @@ function renderTasks() {
     shown.forEach((job, index) => {
       const card = existing.get(job.id) || document.createElement("article");
       const version = JSON.stringify([job.title, job.url, job.status, job.duration, job.poster,
-        job.queued, job.resolution, job.language, job.position, job.model]);
+        job.queued, job.resolution, job.language, job.position, job.model, job.files, publishing(job)]);
       if (card.dataset.id !== job.id) {
         card.dataset.id = job.id;
         card.className = "task";
@@ -124,16 +129,31 @@ $(".switch").onclick = e => {
 };
 
 function navigate() {
-  const inLibrary = library();
+  const inLibrary = library(), jid = currentJobId(), seasons = location.hash === "#seasons";
+  const page = $("#job-page"), manager = $("#seasons-page");
+  if (modal.open) modal.close();
+  if (simulation && simulation.id !== jid) stopSimulation();
+  if (!jid || page.dataset.id !== jid) {
+    page.replaceChildren();
+    page.version = "";
+  }
+  page.hidden = !jid;
+  manager.hidden = !seasons;
+  $(".hero").hidden = $(".collection").hidden = Boolean(seasons || jid);
+  document.body.classList.toggle("standalone", Boolean(seasons || jid));
+  if (seasons) seasonsPage(manager);
+  else manager.replaceChildren();
+  if (location.hash === "#biliup") showBiliupAccount();
+  document.title = (jid ? "任务详情" : seasons ? "我的合集" : inLibrary ? "任务库" : "字幕工作台") + " · Jimaku";
   document.body.classList.toggle("library", inLibrary);
   $("#shelf-title span").textContent = inLibrary ? "任务库" : "最近任务";
   document.querySelectorAll(".bar nav a").forEach(link => {
-    if (link.hash === (inLibrary ? "#library" : "#home")) link.setAttribute("aria-current", "page");
+    if (link.hash === (seasons ? "#seasons" : inLibrary || jid ? "#library" : "#home")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   applyLayout();
   if (taskList.getAttribute("aria-busy") === "false") draw();
-  reveal($(".collection"));
+  reveal(seasons ? manager : jid ? page : $(".collection"));
   taskList.scrollLeft = 0;
   window.scrollTo({top: 0, behavior: "instant"});
 }
@@ -157,9 +177,46 @@ document.addEventListener("keydown", e => {
 });
 
 const options = $("#options");
+const previewFigure = $("figure", options);
+const fullscreenButton = $("#fullscreen-preview");
+
+function expandPreview(expanded) {
+  options.classList.toggle("previewing", expanded);
+  fullscreenButton.title = expanded ? "退出全屏" : "全屏预览";
+  fullscreenButton.setAttribute("aria-label", fullscreenButton.title);
+  fullscreenButton.innerHTML = icon(expanded ? "shrink" : "expand");
+  fullscreenButton.focus({preventScroll: true});
+}
+
+function exitPreview() {
+  if (document.fullscreenElement === previewFigure) return document.exitFullscreen();
+  expandPreview(false);
+}
+
+fullscreenButton.onclick = async () => {
+  if (options.classList.contains("previewing")) return exitPreview();
+  expandPreview(true);
+  try {
+    await previewFigure.requestFullscreen?.();
+  } catch {
+    // The dialog already fills the viewport if native fullscreen is blocked.
+  }
+};
+previewFigure.onfullscreenchange = () => {
+  if (document.fullscreenElement !== previewFigure) expandPreview(false);
+};
+// Repeated Escape presses can make a dialog's cancel event non-cancelable.
+options.onkeydown = options.oncancel = (event) => {
+  if (event.type === "keydown" && event.key !== "Escape") return;
+  if (!options.classList.contains("previewing")) return;
+  event.preventDefault();
+  exitPreview();
+};
+
 $("#open-options").onclick = () => options.showModal();
 $("#apply-options").onclick = $("#close-options").onclick = () => options.close();
 $("#reset-options").onclick = () => {
+  $("#preview-ratio").value = $("#source-ratio").hidden ? "16:9" : $("#source-ratio").value;
   for (const name of ["position", "size", "encoding"]) {
     const select = form.elements[name];
     select.selectedIndex = Math.max(0, Array.from(select.options).findIndex(o => o.defaultSelected));

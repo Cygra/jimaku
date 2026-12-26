@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import main
-from app.config import JobSpec, youtube_url
+from app.config import JobSpec, Render, youtube_url
 from app.pipeline import CommandError, encode, pipeline, probe, run
 from app.subtitles import Cue, layout, parse_srt, split_text, srt, stamp, vtt
 from app.translate import batch, checked, save, translate
@@ -70,7 +70,15 @@ class SubtitleTests(unittest.TestCase):
 
     def test_layout(self):
         c = Cue(0, 10000, "字幕を読みます。" * 18, "测试字幕分行。" * 15)
-        for w, h in ((1920, 1080), (1080, 1920), (640, 360)):
+        for w, h in (
+            (1920, 1080),
+            (1440, 1080),
+            (1080, 1080),
+            (1080, 1440),
+            (1080, 1920),
+            (2520, 1080),
+            (640, 360),
+        ):
             ass, pad, pages = layout([c], w, h, "dual", "xl", "band")
             self.assertIn(f"PlayResY: {h + pad}", ass)
             self.assertGreater(len(pages), 1)
@@ -81,6 +89,23 @@ class SubtitleTests(unittest.TestCase):
             self.assertTrue(
                 all(h < int(y) < h + pad for y in re.findall(r"\\pos\(\d+,(\d+)\)", ass))
             )
+
+    def test_size_presets_for_creation_and_reexport(self):
+        self.assertEqual(JobSpec(url=URL).size, "large")
+        self.assertEqual(Render(lines=[]).size, "large")
+        cue = Cue(0, 2000, "こんにちは", "你好")
+        for size, zh, ja, band in [
+            ("small", 45, 33, 116),
+            ("normal", 53, 39, 136),
+            ("large", 62, 46, 160),
+            ("xl", 72, 53, 186),
+        ]:
+            with self.subTest(size=size):
+                self.assertEqual(JobSpec(url=URL, size=size).size, size)
+                self.assertEqual(Render(lines=[], size=size).size, size)
+                ass, pad, _ = layout([cue], 1920, 1080, "dual", size, "band")
+                self.assertEqual(pad, band)
+                self.assertEqual(re.findall(r"\\fs(\d+)", ass), [str(zh), str(ja)])
 
     def test_single_language_and_markup(self):
         c = Cue(0, 2000, r"{\pos(1,1)}<b>", "你好")

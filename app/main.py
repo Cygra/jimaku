@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import config, proofread, publication, recording
+from . import config, proofread, publication, recording, storage
 from .config import DATA, MODELS, PATH, ROOT, JobSpec, Model, Render, doubao_key, key
 from .doubao import DoubaoError
 from .pipeline import SOURCE_FILE, cached_source, pipeline
@@ -34,6 +34,7 @@ class Queue:
         self.running = None
         self.closing = False
         self.publisher = publication.Publisher(self)
+        self.prechecking = set()
 
     def persist(self, job, **changes):
         if changes.get("status") in TERMINAL:
@@ -45,6 +46,8 @@ class Queue:
 
     def restore(self):
         for path in self.root.glob("*/job.json"):
+            if path.parent.is_symlink() or path.is_symlink():
+                continue
             job = json.loads(path.read_text())
             if job["id"] != path.parent.name:
                 continue
@@ -180,10 +183,12 @@ class Queue:
 
     def view(self, job):
         folder = self.root / job["id"]
+        final = folder / "final.mp4"
         return {
             **job,
             "active": job.get("active", {}) if job["status"] == "running" else {},
             "poster": (folder / "poster.jpg").is_file(),
+            "export_size": final.stat().st_size if final.is_file() else 0,
             "reusable": job["status"] in TERMINAL and (folder / "source.mkv").is_file(),
             "has_transcript": (folder / "recognition.srt").is_file(),
             "tos_pending": (folder / recording.PENDING).exists(),
@@ -356,16 +361,44 @@ async def render(jid: str, spec: Render):
     )
 
 
-@app.delete("/api/jobs/{jid}")
-async def remove(jid: str):
+def removable(jid):
     q = app.state.queue
     job = q.get(jid)
     publication.ensure_idle(job)
+    if jid in q.prechecking or publication.state(job) == "armed":
+        raise HTTPException(409, "正在预检或已安排投稿，请稍后再清理。")
     if job["status"] not in TERMINAL:
         raise HTTPException(409, "请先取消任务")
+    if (q.root / jid).is_symlink():
+        raise HTTPException(409, "无法清理链接目录。")
+    return job
+
+
+@app.get("/api/jobs/{jid}/storage")
+async def inventory(jid: str):
+    job = removable(jid)
+    return {"queued": job["queued"], "groups": storage.usage(app.state.queue.root / jid)}
+
+
+@app.post("/api/jobs/{jid}/storage")
+async def clean_media(jid: str, selection: storage.Cleanup):
+    job = removable(jid)
+    if selection.queued != job["queued"]:
+        raise HTTPException(409, "任务已更新，请重新选择要清理的文件。")
+    q = app.state.queue
+    storage.clean(q.root / jid, selection.groups)
+    return q.view(job)
+
+
+@app.delete("/api/jobs/{jid}")
+async def remove(jid: str, queued: float | None = None):
+    q = app.state.queue
+    job = removable(jid)
+    if queued is not None and queued != job["queued"]:
+        raise HTTPException(409, "任务已更新，请刷新后再删除。")
     if (q.root / jid / recording.PENDING).exists():
         raise HTTPException(409, "TOS 临时音频还未确认删除，请检查权限并重启以重新清理。")
-    shutil.rmtree(q.root / jid)
+    storage.remove(q.root / jid)
     del q.jobs[jid]
     return {"ok": True}
 

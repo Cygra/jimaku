@@ -3,11 +3,12 @@
 import asyncio
 import json
 import sys
+import time
 from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 from pydantic import PositiveInt
 
 from . import config, covers, pipeline, recommend, seasons, translate, writing
@@ -17,7 +18,7 @@ from .biliup_cli import Biliup
 router = APIRouter()
 router.include_router(seasons.router)
 Provider = Literal["official", "biliup"]
-BUSY = {"checking", "uploading_cover", "uploading", "merging", "submitting"}
+BUSY = {"waiting", "checking", "uploading_cover", "uploading", "merging", "submitting"}
 UNCERTAIN = "提交结果未知，请先在 B 站创作中心核对稿件，避免重复投稿。"
 
 
@@ -27,6 +28,8 @@ def state(job):
 
 def interrupted(job):
     previous = state(job)
+    if job.get("bilibili", {}).get("deleting"):
+        return {"deleting": False, "error": "删除中断，请先到创作中心核对稿件。"}
     if previous == "submitted" and job["bilibili"].get("season_state") == "adding":
         return {"season_state": "pending"}
     if previous == "armed":
@@ -39,6 +42,8 @@ def interrupted(job):
 
 
 def ensure_idle(job):
+    if job.get("bilibili", {}).get("deleting"):
+        raise HTTPException(409, "正在删除 B 站稿件，请等待结束。")
     if state(job) in BUSY or job.get("bilibili", {}).get("season_state") == "adding":
         raise HTTPException(409, "正在向 B 站投稿，请等待结束。")
 
@@ -62,10 +67,19 @@ class Publisher:
             yield Client(http, self.credentials)
 
     def update(self, job, **changes):
-        self.queue.persist(job, bilibili={**job["bilibili"], **changes})
+        record = job["bilibili"]
+        if changes.get("state") in ("failed", "unknown"):
+            changes["failed_at"] = record["state"]
+        step = changes.get("state") or changes.get("season_state")
+        if step:
+            event = {"step": step, "at": time.time()}
+            if "line" in changes:
+                event["line"] = changes["line"]
+            changes["events"] = [*record.get("events", []), event][-32:]
+        self.queue.persist(job, bilibili={**record, **changes})
 
     def start(self, job):
-        self.update(job, state="checking")
+        self.update(job, state="waiting")
         task = asyncio.create_task(self.publish(job))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -95,11 +109,12 @@ class Publisher:
         try:
             async with self.slot:
                 folder = self.queue.root / job["id"]
+                video = folder / "final.mp4"
+                self.update(job, state="checking", total=video.stat().st_size)
                 record = job["bilibili"]
                 draft = Draft(**record["draft"])
                 payload = draft.payload(job)
                 cover = await covers.resolve(folder, job["url"], draft.cover)
-                video = folder / "final.mp4"
 
                 def update(**changes):
                     self.update(job, **changes)
@@ -166,9 +181,8 @@ async def account_action(
         elif action == "logout":
             cli.logout()
         else:
-            cli.available()
-            async with cli.lock:
-                return await cli.check()
+            async with cli.using("check"):
+                await cli.check()
         return cli.snapshot()
     except BiliError as exc:
         raise HTTPException(409, str(exc)) from None
@@ -191,7 +205,9 @@ async def inspect_export(request: Request, jid: str):
         "source": source,
         "writing": writing.cached(folder, source or {"title": job["title"], "description": ""}),
     }
-    if job["status"] == "done":
+    if job["status"] == "done" and not (folder / "final.mp4").is_file():
+        result["error"] = "本地成片已清理，请重新导出后再上传。"
+    elif job["status"] == "done":
         try:
             result["media"] = await plan(q.root / jid / "final.mp4")
         except BiliError as exc:
@@ -210,8 +226,7 @@ async def categories(request: Request, provider: Provider = "official", uid: int
     try:
         if provider == "biliup":
             cli = publisher.biliup
-            cli.available()
-            async with cli.lock:
+            async with cli.using("categories"):
                 return await cli.categories(uid)
         async with publisher.client() as client:
             return await client.categories()
@@ -270,8 +285,7 @@ async def suggest_seasons(request: Request, jid: str, uid: PositiveInt, refresh:
     folder = q.root / jid
     cli = q.publisher.biliup
     try:
-        cli.available()
-        async with cli.lock:
+        async with cli.using("seasons"):
             items = await seasons.catalog(cli, uid, examples=True)
         targets, options = recommend.candidates(uid, items)
         # Release the biliup lock before contacting YouTube or DeepSeek.
@@ -391,6 +405,11 @@ def check_cover(folder, draft):
         raise HTTPException(422, "找不到自定义封面，请重新上传图片。")
 
 
+def require_export(folder):
+    if not (folder / "final.mp4").is_file():
+        raise HTTPException(409, "本地成片已清理，请重新导出后再上传。")
+
+
 @router.post("/api/jobs/{jid}/bilibili/draft")
 async def save_draft(request: Request, jid: str, draft: Draft):
     q = request.app.state.queue
@@ -410,6 +429,10 @@ async def precheck(request: Request, jid: str, draft: Draft, uid: int, queued: f
         raise HTTPException(409, "导出任务已变化，请重新确认成片。")
     cli = q.publisher.biliup
     folder = q.root / jid
+    require_export(folder)
+    if jid in q.prechecking:
+        raise HTTPException(409, "该稿件正在预检。")
+    q.prechecking.add(jid)
     try:
         cli.require_uid(uid)
         payload = draft.payload(job)
@@ -417,6 +440,8 @@ async def precheck(request: Request, jid: str, draft: Draft, uid: int, queued: f
         await cli.run(uid, folder / "final.mp4", payload, cover, season=draft.season)
     except (BiliError, covers.CoverError) as exc:
         raise HTTPException(422, str(exc)) from None
+    finally:
+        q.prechecking.discard(jid)
     editable(q.get(jid))
     if job["status"] != "done" or job["queued"] != queued:
         raise HTTPException(409, "成片已变化，请重新检查。")
@@ -448,12 +473,16 @@ async def publish(
             raise HTTPException(409, str(exc)) from None
         record["uid"] = uid
     else:
+        if draft.only_self:
+            raise HTTPException(409, "仅自己可见只适用于 biliup 个人账号。")
         if draft.season:
             raise HTTPException(409, "合集仅适用于 biliup 个人账号。")
         q.publisher.require_credentials()
     allowed = {"done"} if mode == "now" else {"queued", "running"}
     if job["queued"] != queued or job["status"] not in allowed:
         raise HTTPException(409, "导出任务已变化，请重新确认成片。")
+    if mode == "now":
+        require_export(q.root / jid)
     check_cover(q.root / jid, draft)
     try:
         draft.payload(job)
@@ -479,6 +508,7 @@ async def disarm(request: Request, jid: str):
 async def retry_season(request: Request, jid: str):
     q = request.app.state.queue
     job = q.get(jid)
+    ensure_idle(job)
     record = job.get("bilibili", {})
     if (
         state(job) != "submitted"
@@ -506,3 +536,31 @@ async def review(request: Request, jid: str):
             return await client.review(job["bilibili"]["resource_id"])
     except BiliError as exc:
         raise HTTPException(502, str(exc)) from None
+
+
+@router.post("/api/jobs/{jid}/bilibili/delete")
+async def delete_submission(
+    request: Request, jid: str, uid: PositiveInt, confirm: str = Body(embed=True)
+):
+    q = request.app.state.queue
+    job = q.get(jid)
+    ensure_idle(job)
+    record = job.get("bilibili", {})
+    if state(job) != "submitted" or record.get("provider") != "biliup":
+        raise HTTPException(409, "仅可删除本任务通过个人账号提交的稿件。")
+    vid = record.get("bvid") or f"av{record['aid']}"
+    if confirm != vid or uid != record["uid"]:
+        raise HTTPException(409, "确认的稿件编号或账号不匹配。")
+    title = record["draft"]["title"] or job["title"].strip()
+    q.publisher.update(job, deleting=True)
+    try:
+        await q.publisher.biliup.delete(record, title)
+    except BiliError as exc:
+        q.publisher.update(job, error=str(exc))
+        raise HTTPException(409, str(exc)) from None
+    else:
+        q.publisher.update(job, state="deleted", deleting=False, error="", season_state=None)
+    finally:
+        if job["bilibili"].get("deleting"):
+            q.publisher.update(job, deleting=False)
+    return job["bilibili"]

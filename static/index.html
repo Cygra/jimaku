@@ -9,11 +9,14 @@
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/studio.css" />
+    <link rel="stylesheet" href="/pages.css" />
     <script defer src="/writing.js"></script>
     <script defer src="/proofread.js"></script>
     <script defer src="/seasons.js"></script>
     <script defer src="/biliup.js"></script>
     <script defer src="/ui.js"></script>
+    <script defer src="/details.js"></script>
+    <script defer src="/simulation.js"></script>
     <script defer src="/workspace.js"></script>
   </head>
   <body>
@@ -23,7 +26,7 @@
         <nav aria-label="主导航">
           <a href="#home" aria-current="page">工作台</a>
           <a href="#library">任务库</a>
-          <button type="button" class="plain" id="seasons-button">我的合集</button>
+          <a href="#seasons">我的合集</a>
         </nav>
         <div class="utilities">
           <button class="plain icon-button" id="find" aria-label="搜索任务" title="搜索任务  /" data-icon="search"></button>
@@ -84,10 +87,23 @@
               </div>
               <div class="option-content">
                 <figure>
-                  <div id="preview" class="band large dual">
-                    <div class="landscape"></div>
-                    <span class="legend">样式预览</span>
-                    <div class="caption"><b>今天的晚霞真美。</b><span lang="ja">今日の夕焼けはきれいですね。</span></div>
+                  <div id="preview-stage">
+                    <div id="preview" class="band large dual">
+                      <div class="landscape"></div>
+                      <div class="caption"><b>今天的晚霞真美。</b><span lang="ja">今日の夕焼けはきれいですね。</span></div>
+                    </div>
+                    <label class="legend">样式预览
+                      <select id="preview-ratio" aria-label="预览比例" title="仅影响预览，导出时使用源片比例">
+                        <option id="source-ratio" hidden></option>
+                        <option selected>16:9</option>
+                        <option>4:3</option>
+                        <option>1:1</option>
+                        <option>3:4</option>
+                        <option>9:16</option>
+                        <option>21:9</option>
+                      </select>
+                    </label>
+                    <button type="button" id="fullscreen-preview" class="icon-button" data-icon="expand" aria-label="全屏预览" title="全屏预览"></button>
                   </div>
                   <figcaption id="example"></figcaption>
                 </figure>
@@ -99,6 +115,7 @@
                 <option value="soft">可关闭软字幕</option>
               </select></label>
                   <label>字号<select aria-label="字号" name="size" id="size">
+                <option value="small">小号</option>
                 <option value="normal">标准</option>
                 <option value="large" selected>大号</option>
                 <option value="xl">特大</option>
@@ -145,6 +162,8 @@
         </nav>
         <div id="list" aria-busy="true"></div>
       </section>
+      <section id="seasons-page" class="wrap page" aria-label="我的合集" hidden></section>
+      <section id="job-page" class="wrap page" aria-label="任务详情" hidden></section>
     </main>
     <footer class="wrap"><span id="space"></span><span>Jimaku · 本地工作台</span></footer>
     <dialog id="dialog" aria-labelledby="heading">

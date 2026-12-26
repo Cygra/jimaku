@@ -4,12 +4,24 @@ import asyncio
 import json
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .bilibili import BiliError, plan, required_string
-from .biliup_runtime import Runtime
+from .bilibili import BiliError, Rejected, plan, required_string
+from .biliup_runtime import Runtime, TransferError, TransferMeter
 from .seasons import validate_target
+
+ACTIVITIES = {
+    "login": "正在扫码登录",
+    "check": "正在验证账号",
+    "precheck": "正在预检稿件",
+    "publish": "正在投稿",
+    "review": "正在查询审核状态",
+    "delete": "正在删除稿件",
+    "seasons": "正在处理合集",
+    "categories": "正在读取投稿分区",
+}
 
 
 class Biliup:
@@ -21,6 +33,7 @@ class Biliup:
         self.login_task = None
         self.qr_path = None
         self.error = ""
+        self.activity = None
 
     def snapshot(self):
         return {
@@ -30,11 +43,26 @@ class Biliup:
             "session": self.session,
             "qr": self.qr_path is not None and self.qr_path.is_file(),
             "error": self.error,
+            "activity": "login" if self.session else self.activity,
         }
 
     def available(self):
-        if self.session or self.lock.locked():
-            raise BiliError("账号正在登录、验证或投稿中，请稍后再试。")
+        if self.session:
+            raise BiliError("正在扫码登录，请等待完成或取消扫码。")
+        if self.lock.locked():
+            raise BiliError(ACTIVITIES.get(self.activity, "账号正忙") + "，请稍后再试。")
+
+    @asynccontextmanager
+    async def using(self, activity):
+        # Auto-publish can coincide with a short read from an open dialog.
+        if activity != "publish" or self.session:
+            self.available()
+        async with self.lock:
+            self.activity = activity
+            try:
+                yield
+            finally:
+                self.activity = None
 
     def start_login(self):
         self.available()
@@ -97,10 +125,17 @@ class Biliup:
         return {"uid": uid, "nickname": str(status.get("nickname") or "")[:80]}
 
     async def check(self):
-        self.account = None
         self.error = ""
-        if self.runtime.cookie.is_file():
-            self.account = await self._verify(self.runtime.cookie, refresh=True)
+        try:
+            self.account = (
+                await self._verify(self.runtime.cookie, refresh=True)
+                if self.runtime.cookie.is_file()
+                else None
+            )
+        except BiliError as exc:
+            self.account = None
+            self.error = str(exc)
+            raise
         return self.snapshot()
 
     def require_uid(self, uid):
@@ -143,10 +178,50 @@ class Biliup:
         if report.get("valid") is not True or report.get("errors"):
             raise BiliError("稿件预检未通过，请检查标题、分区、标签、来源和成片。")
 
+    async def transfer(self, uid, path, manifest, update):
+        size = path.stat().st_size
+        # The built-in speed probe only measures a short request. Bound the in-flight
+        # volume and retry the file once on an independent route, never the publish.
+        for attempt, (line, limit) in enumerate((("tx", 2), ("bda2", 1)), 1):
+            if attempt > 1:
+                await self.check()
+                self.require_uid(uid)
+                manifest.unlink(missing_ok=True)
+            update(
+                state="uploading",
+                line=line,
+                attempt=attempt,
+                percent=0,
+                sent=0,
+                total=size,
+                retransmitting=False,
+            )
+            try:
+                return await self.runtime.command(
+                    "video",
+                    "upload-file",
+                    "--line",
+                    line,
+                    "--limit",
+                    limit,
+                    "--chunk-size",
+                    "2M",
+                    "--output",
+                    manifest,
+                    path,
+                    seconds=6 * 3600,
+                    write=True,
+                    meter=TransferMeter(size, update),
+                )
+            except TransferError as exc:
+                if attempt == 2:
+                    raise BiliError(
+                        "成片在两条线路上均传输失败，尚未送审。请检查网络后重试。"
+                    ) from exc
+
     async def run(self, uid, path, payload, cover, update=None, *, season=None):
         """Without an update callback this operation is strictly a preflight."""
-        self.available()
-        async with self.lock:
+        async with self.using("publish" if update else "precheck"):
             self.runtime.prepare()
             with tempfile.TemporaryDirectory(dir=self.runtime.home) as temp:
                 folder = Path(temp)
@@ -165,10 +240,7 @@ class Biliup:
                 if not url.startswith(("http://", "https://")):
                     raise BiliError("封面上传未返回有效地址。")
                 config.write_text(json.dumps({**payload, "cover": url}, ensure_ascii=False))
-                update(state="uploading")
-                uploaded = await self.runtime.command(
-                    "video", "upload-file", "--output", manifest, path, seconds=6 * 3600, write=True
-                )
+                uploaded = await self.transfer(uid, path, manifest, update)
                 # biliup's --videos-json reads only the videos field. Check ownership ourselves.
                 saved = json.loads(manifest.read_bytes())
                 videos = saved.get("videos")
@@ -181,6 +253,7 @@ class Biliup:
                     or not required_string(videos[0], "filename")
                 ):
                     raise BiliError("视频上传清单与当前账号或成片不匹配，已停止投稿。")
+                update(state="merging", percent=100, sent=path.stat().st_size)
                 await self.check()
                 self.require_uid(uid)
                 # From this boundary onwards even a broken pipe may mean Bilibili accepted it.
@@ -212,17 +285,45 @@ class Biliup:
                     raise BiliError("缺少有效的稿件号。")
                 return receipt
 
+    async def inspect(self, record):
+        await self.check()
+        self.require_uid(record["uid"])
+        vid = record.get("bvid") or f"av{record['aid']}"
+        data = await self.runtime.command("video", "status", vid)
+        for key in ("bvid", "aid"):
+            if key in record and data.get(key) != record[key]:
+                raise BiliError("返回的稿件 ID 不匹配。")
+        return data
+
     async def review(self, record):
-        self.available()
-        async with self.lock:
-            await self.check()
-            self.require_uid(record["uid"])
-            vid = record.get("bvid") or f"av{record['aid']}"
-            data = await self.runtime.command("video", "status", vid)
-            for key in ("bvid", "aid"):
-                if key in record and data.get(key) != record[key]:
-                    raise BiliError("返回的稿件 ID 不匹配。")
+        async with self.using("review"):
+            data = await self.inspect(record)
             return {
                 "status": required_string(data, "state_desc"),
                 "reason": str(data.get("reject_reason") or ""),
             }
+
+    async def delete(self, record, title):
+        async with self.using("delete"):
+            data = await self.inspect(record)
+            aid = data.get("aid")
+            if type(aid) is not int or aid <= 0 or not title or data.get("title") != title:
+                raise BiliError("稿件标题或编号已变化，请到创作中心核对，未执行删除。")
+            vid = record.get("bvid") or f"av{aid}"
+            # Vid::Display formats an ID differently from the command-line input.
+            target = f"bvid={vid}" if record.get("bvid") else f"aid={aid}"
+            try:
+                result = await self.runtime.command("--yes", "video", "delete", vid, write=True)
+                if (
+                    result.get("deleted") is True
+                    and result.get("vid") == target
+                    and result.get("aid") == aid
+                    and isinstance(result.get("response"), dict)
+                    and result["response"].get("code") == 0
+                ):
+                    return
+            except Rejected:
+                raise
+            except BiliError:
+                pass
+            raise BiliError("无法确认删除结果，请前往 B 站创作中心核对，切勿重复操作。")

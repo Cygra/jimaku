@@ -1,7 +1,7 @@
 "use strict";
 
 // Keep generated options separate from the editable draft until the user chooses one.
-function writingTools(form, endpoint, info, draft) {
+function writingTools(form, endpoint, info, draft, demo) {
   const find = (selector) => form.querySelector(selector);
   const fields = form.elements;
   const suggest = find("#suggest-copy"),
@@ -66,7 +66,7 @@ function writingTools(form, endpoint, info, draft) {
     translate.textContent = options.translation ? "重新翻译" : "DeepSeek 翻译";
   }
   async function request(action) {
-    if (busy) return;
+    if (busy || demo) return;
     busy = true;
     const generating = action === "suggest";
     const status = find(generating ? "#suggest-status" : "#source-status");
@@ -119,7 +119,16 @@ function writingTools(form, endpoint, info, draft) {
     preview = find("#prefix-preview"),
     editor = find("#template-panel"),
     showTemplate = find("#show-template");
-  let defaultText = info.template;
+  let defaultText = demo ? demo.template ?? info.template : info.template;
+  const restore = find("#load-template"), save = find("#save-template"), clear = find("#clear-template");
+  function defaultNote() {
+    restore.disabled = !defaultText;
+    clear.hidden = !defaultText;
+    save.disabled = !template.value.trim() || template.value.trim() === defaultText;
+    find("#default-note").textContent = demo ? "模拟修改只在本次演练中生效。" :
+      (defaultText ? "新稿件会自动加上默认开头。清除默认不会改动本次内容或已有草稿。" :
+      "编辑只影响本次投稿。设为默认后，新稿件会自动加上这段话。");
+  }
   template.value = draft?.desc_prefix || defaultText;
   enabled.checked = Boolean(draft ? draft.desc_prefix : defaultText);
   const prefix = () => (enabled.checked ? template.value.trim() : "");
@@ -130,13 +139,14 @@ function writingTools(form, endpoint, info, draft) {
     const label = find("#desc-count");
     label.classList.toggle("danger", count > 249);
     label.textContent =
-      (before ? "含前置模板 · " : "") +
       count +
       " / 249 字" +
       (count > 249 ? "，请精简 " + (count - 249) + " 字后再保存或投稿。" : "");
     fields.desc.setCustomValidity(count > 249 ? label.textContent : "");
-    preview.hidden = !before || !editor.hidden;
-    preview.textContent = before;
+    preview.textContent = text || "未填写简介";
+    preview.classList.toggle("blank", !text);
+    showTemplate.textContent = editor.hidden ? "编辑开头" : "收起";
+    defaultNote();
   }
   function useDescription(text) {
     fields.desc.value = text;
@@ -145,33 +155,38 @@ function writingTools(form, endpoint, info, draft) {
   }
   find("#use-source").onclick = () => useDescription(source.description);
   find("#use-translation").onclick = () => useDescription(options.translation);
-  fields.desc.oninput = enabled.onchange = updateDescription;
+  fields.desc.oninput = updateDescription;
+  function expand(open) {
+    toggle(showTemplate, editor, open);
+    if (open) template.focus({preventScroll: true});
+    updateDescription();
+  }
+  enabled.onchange = () => expand(enabled.checked);
   template.oninput = () => {
     enabled.checked = !!template.value.trim();
     updateDescription();
   };
-  showTemplate.onclick = () => {
-    toggle(showTemplate, editor, editor.hidden);
-    updateDescription();
-    if (!editor.hidden) editor.scrollIntoView({ block: "nearest" });
-  };
-  find("#load-template").onclick = () => {
+  showTemplate.onclick = () => expand(editor.hidden);
+  restore.onclick = () => {
     template.value = defaultText;
     template.oninput();
   };
-  find("#save-template").onclick = async (e) => {
-    const button = e.currentTarget;
-    button.disabled = true;
+  async function setDefault(text) {
+    save.disabled = clear.disabled = true;
     try {
-      const saved = await api("/api/bilibili/template", "POST", { text: template.value.trim() });
-      defaultText = saved.text;
-      if (form.isConnected) toast(defaultText ? "已保存为新稿件的默认模板" : "已清除默认模板");
+      if (demo) demo.template = text;
+      else await api("/api/bilibili/template", "POST", {text});
+      defaultText = text;
+      if (form.isConnected) toast(text ? "已设为新稿件的默认开头" : "已清除默认开头，本次简介保持不变");
     } catch (err) {
       if (form.isConnected) toast(err.message);
     } finally {
-      button.disabled = false;
+      clear.disabled = false;
+      defaultNote();
     }
-  };
+  }
+  save.onclick = () => setDefault(template.value.trim());
+  clear.onclick = () => setDefault("");
   updateDescription();
   return prefix;
 }

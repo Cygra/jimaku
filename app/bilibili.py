@@ -92,6 +92,7 @@ class Draft(BaseModel):
     tid: int | None = Field(default=None, gt=0)
     copyright: int = Field(default=2, ge=1, le=2)
     no_reprint: bool = False
+    only_self: bool = False
     cover: CoverKey = "youtube"
     season: SeasonTarget | None = None
 
@@ -110,7 +111,7 @@ class Draft(BaseModel):
     @model_validator(mode="after")
     def check_description(self):
         if len(self.description) > DESC_LIMIT:
-            raise ValueError("前置模板和简介合计不能超过 249 字。")
+            raise ValueError("简介开头和正文合计不能超过 249 字。")
         return self
 
     def payload(self, job):
@@ -120,6 +121,8 @@ class Draft(BaseModel):
         if not self.tag or not self.tid:
             raise BiliError("请填写标签并选择二级分区。")
         data = {"title": title, "tag": self.tag, "tid": self.tid, "copyright": self.copyright}
+        if self.only_self:
+            data["is_only_self"] = 1
         if self.description:
             data["desc"] = self.description
         if self.copyright == 2:

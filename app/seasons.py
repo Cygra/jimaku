@@ -158,8 +158,7 @@ def video_ids(episodes):
 
 async def edit(cli, sid, change, *, target=None):
     """Serialize with login and upload. Re-read current membership before and after a write."""
-    cli.available()
-    async with cli.lock:
+    async with cli.using("seasons"):
         await cli.check()
         before = await detail(cli, change.uid, sid)
         section = find_section(before, change.section_id)
@@ -209,8 +208,7 @@ async def edit(cli, sid, change, *, target=None):
 async def list_seasons(request: Request, uid: PositiveInt):
     cli = request.app.state.queue.publisher.biliup
     try:
-        cli.available()
-        async with cli.lock:
+        async with cli.using("seasons"):
             return await catalog(cli, uid)
     except BiliError as exc:
         raise HTTPException(409, str(exc)) from None
@@ -220,8 +218,7 @@ async def list_seasons(request: Request, uid: PositiveInt):
 async def get_season(request: Request, sid: PositiveInt, uid: PositiveInt):
     cli = request.app.state.queue.publisher.biliup
     try:
-        cli.available()
-        async with cli.lock:
+        async with cli.using("seasons"):
             return await detail(cli, uid, sid)
     except BiliError as exc:
         raise HTTPException(409, str(exc)) from None
